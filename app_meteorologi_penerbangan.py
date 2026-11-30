@@ -1549,120 +1549,94 @@ def _validate_taf_message(raw_text: str) -> tuple[list[dict], dict]:
 
 
 def render_taf_correction():
-    st.markdown('<div class="avi-section">🛠️ KOREKSI &amp; VALIDASI BERITA TAFOR / TAF SESUAI ICAO ANNEX 3</div>', unsafe_allow_html=True)
-
-    with st.expander("ℹ️ Aturan Koreksi TAFOR / TAF Menurut ICAO Annex 3 (Bab 6 & Appendix 5)", expanded=False):
-        st.markdown("""
-        * **`TAF COR` (Corrected):** Digunakan **hanya untuk memperbaiki kesalahan ketik (*typo*), salah sandi, atau salah format** tanpa mengubah makna prakiraan cuaca. Waktu terbit & masa berlaku (`DDHH/DDHH`) tetap mengikuti TAF asli; header WMO menggunakan **`CCA` / `CCB`**.
-        * **`TAF AMD` (Amended):** Digunakan apabila prakiraan cuaca yang berlaku **tidak lagi mewakili kondisi cuaca yang diprakirakan** (melewati *amendment criteria* ICAO). Waktu terbit (`DDHHMMZ`) dan jam awal masa berlaku diubah ke waktu terbit AMD; header WMO menggunakan **`AAA` / `AAB`**.
-        * **`TAF AMD ... CNL` (Cancelled):** Pembatalan TAF (misal bandara tutup operasional) ditulis sebagai **`TAF AMD [ICAO] [DDHHMMZ] [DDHH/DDHH] CNL=`** (tidak memakai `TAF CNL`).
-        """)
-
-    default_sample = "TAF WAMG 300500Z 3006/0106 12010KT 9999 FEW020 SCT025 TEMPO 3008/3012 3000 TSRA BKN015CB="
-
-    c1, c2, c3, c4 = st.columns([1.6, 0.8, 1, 1])
-    now_u = dt.datetime.now(dt.timezone.utc)
-    mode_cor = c1.selectbox(
-        "Jenis Tindakan ICAO:",
-        [
-            "TAF COR (Koreksi Kesalahan Ketik / Format)",
-            "TAF AMD (Amendemen Perubahan Cuaca Signifikan)",
-            "TAF AMD ... CNL (Pembatalan TAFOR / Cancel)",
-            "Validasi Format Saja (TAF Rutin)",
-        ],
-        key="taf_cor_mode",
+    """Menu QC otomatis: pengguna cukup menempelkan sandi TAF/TAFOR."""
+    st.markdown(
+        '<div class="avi-section">🔎 VALIDATOR OTOMATIS BERITA TAF / TAFOR – ICAO ANNEX 3</div>',
+        unsafe_allow_html=True,
     )
-    seq_let = c2.selectbox("Urutan ke-:", ["A", "B", "C", "D"], help="A = koreksi/amendemen ke-1 (CCA/AAA), B = ke-2 (CCB/AAB), dst.", key="taf_cor_seq")
-    tgl_cor = c3.date_input("Tanggal Koreksi/AMD (UTC):", now_u.date(), key="taf_cor_tgl")
-    jam_cor = c4.time_input("Jam Koreksi/AMD (UTC):", now_u.time().replace(second=0, microsecond=0), step=60, key="taf_cor_jam")
+    st.caption(
+        "Tempelkan sandi TAF, TAF AMD, TAF COR, TAF AMD CNL, beserta WMO heading "
+        "jika tersedia. Pemeriksaan berjalan otomatis setelah teks dimasukkan."
+    )
 
-    col_in, col_out = st.columns(2, gap="large")
-    with col_in:
-        st.markdown("#### 📥 1. Sandi TAFOR / TAF Awal (Input)")
-        raw_taf = st.text_area(
-            "Tempelkan sandi TAF/TAFOR yang akan dikoreksi:",
-            value=default_sample,
-            height=175,
-            key="taf_raw_input",
-            help="Anda dapat menempelkan sandi TAF 1 baris atau 2 baris (dengan WMO header).",
-        )
-        # Jika input berisi 2 baris (ada WMO header di baris pertama), ambil baris TAF-nya untuk diproses
-        raw_lines = [ln.strip() for ln in raw_taf.splitlines() if ln.strip()]
-        taf_line_to_parse = next((ln for ln in raw_lines if ln.upper().startswith(("TAF", "TAFOR"))), raw_lines[-1] if raw_lines else "")
+    raw_taf = st.text_area(
+        "Tempelkan sandi TAF/TAFOR:",
+        value="",
+        height=150,
+        placeholder=(
+            "Contoh: TAF WAMG 300500Z 3006/0106 12010KT 9999 FEW020 SCT025 "
+            "TEMPO 3008/3012 3000 TSRA BKN015CB="
+        ),
+        key="taf_raw_input",
+        help="Bisa satu baris atau disertai WMO heading pada baris sebelumnya.",
+    )
 
-        fixed_msg, check_list, meta = _analyze_and_fix_taf(taf_line_to_parse, mode_cor, seq_let, tgl_cor, jam_cor)
+    if not raw_taf.strip():
+        st.info("Silakan tempelkan sandi TAF/TAFOR. Hasil validasi akan muncul otomatis di bawah kolom input.")
+        return
 
-        st.markdown("#### 🔍 Hasil Pemeriksaan Aturan ICAO")
-        for level, msg in check_list:
-            if level == "ok":
-                st.success(f"✅ {msg}")
+    qc_findings, qc_meta = _validate_taf_message(raw_taf)
+    errors = [x for x in qc_findings if x["level"] == "ERROR"]
+    warnings = [x for x in qc_findings if x["level"] == "WARNING"]
+    oks = [x for x in qc_findings if x["level"] == "OK"]
+
+    st.markdown("### 📋 Hasil Validasi")
+    m1, m2, m3 = st.columns(3)
+    m1.metric("OK", len(oks))
+    m2.metric("WARNING", len(warnings))
+    m3.metric("ERROR", len(errors))
+
+    if errors:
+        st.error(f"Ditemukan {len(errors)} kesalahan. Periksa bagian ERROR di bawah sebelum berita digunakan atau dikirim.")
+    elif warnings:
+        st.warning("Tidak ditemukan kesalahan fatal oleh pemeriksaan ini, tetapi ada hal yang perlu diperiksa prakirawan.")
+    else:
+        st.success("Seluruh pemeriksaan otomatis yang tersedia berhasil. Tetap lakukan pemeriksaan meteorologis akhir.")
+
+    # Ringkasan identitas dibaca otomatis dari sandi, tanpa input tambahan.
+    info = []
+    if qc_meta.get("jenis"):
+        info.append(f"Jenis: **{qc_meta.get('jenis')}**")
+    if qc_meta.get("icao") and qc_meta.get("icao") != "-":
+        info.append(f"ICAO: **{qc_meta.get('icao')}**")
+    if qc_meta.get("issue") and qc_meta.get("issue") != "-":
+        info.append(f"Penerbitan: **{qc_meta.get('issue')}**")
+    if qc_meta.get("valid") and qc_meta.get("valid") != "-":
+        info.append(f"Validitas: **{qc_meta.get('valid')}**")
+    if qc_meta.get("bbb") and qc_meta.get("bbb") != "-":
+        info.append(f"WMO BBB: **{qc_meta.get('bbb')} ({qc_meta.get('bbb_type', 'perlu verifikasi')})**")
+    if info:
+        st.markdown("  ·  ".join(info))
+
+    def show_findings(title, items, level):
+        if not items:
+            return
+        st.markdown(f"#### {title}")
+        for item in items:
+            st.markdown(f"**{item['group']}** · `{item['token']}`")
+            if level == "ERROR":
+                st.error(item["message"])
+            elif level == "WARNING":
+                st.warning(item["message"])
             else:
-                st.warning(f"⚠️ {msg}")
-
-        st.markdown("#### 🧪 Quality Control TAF (AMD/COR/CNL, BBB, dan grup perubahan)")
-        qc_findings, qc_meta = _validate_taf_message(raw_taf)
-        qc_errors = sum(x["level"] == "ERROR" for x in qc_findings)
-        qc_warnings = sum(x["level"] == "WARNING" for x in qc_findings)
-        q1, q2 = st.columns(2)
-        q1.metric("ERROR", qc_errors)
-        q2.metric("WARNING", qc_warnings)
-        for item in qc_findings:
-            label = f"{item['group']} · {item['token']} — {item['message']}"
-            if item["level"] == "ERROR":
-                st.error(label)
-            elif item["level"] == "WARNING":
-                st.warning(label)
-            else:
-                st.success(label)
+                st.success(item["message"])
             if item.get("suggestion"):
                 st.caption("Saran: " + item["suggestion"])
 
-    with col_out:
-        st.markdown("#### 📤 2. Sandi Hasil Koreksi (Editable & Siap Kirim)")
-        sig_taf = (fixed_msg,)
-        if st.session_state.get("taf_cor_sig") != sig_taf:
-            st.session_state["taf_cor_edited"] = fixed_msg
-            st.session_state["taf_cor_sig"] = sig_taf
+    show_findings("❌ Kesalahan yang ditemukan", errors, "ERROR")
+    show_findings("⚠️ Perlu diperiksa", warnings, "WARNING")
+    with st.expander(f"✅ Pemeriksaan yang berhasil ({len(oks)})", expanded=False):
+        if oks:
+            for item in oks:
+                st.markdown(f"- **{item['group']}** · `{item['token']}` — {item['message']}")
+        else:
+            st.caption("Belum ada pemeriksaan yang dinyatakan OK.")
 
-        edited_final = st.text_area(
-            "Edit detail cuaca/sandi hasil koreksi bila diperlukan:",
-            key="taf_cor_edited",
-            height=175,
-        )
-
-        st.markdown("#### 👁️ Preview Perbandingan & Ringkasan Sandi")
-        st.markdown(
-            f"""
-            <div style="border:1.5px solid #8FB8DE; border-radius:14px; background:#FFFFFF; padding:16px 18px; box-shadow:0 4px 14px rgba(11,61,110,.08);">
-                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; border-bottom:1px solid #E2E8F0; padding-bottom:8px;">
-                    <span style="font-weight:800; color:#0B3D6E; font-size:0.95rem;">PREVIEW BERITA ICAO • {meta['icao']}</span>
-                    <span style="padding:3px 10px; border-radius:999px; background:#E3F0FB; color:#1565C0; font-weight:800; font-size:0.78rem;">{meta['jenis']}</span>
-                </div>
-                <div style="font-size:0.78rem; font-weight:700; color:#64748B; margin-bottom:4px;">SANDI SEBELUM KOREKSI:</div>
-                <pre style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:8px; padding:9px 11px; font-size:0.82rem; color:#475569; white-space:pre-wrap; margin-bottom:12px;">{raw_taf.strip() or '-'}</pre>
-                <div style="font-size:0.78rem; font-weight:700; color:#1B8A4C; margin-bottom:4px;">SANDI TERKOREKSI (SIAP TRANSMISI GTS / BMKG SATU):</div>
-                <pre style="background:#F0FDF4; border:1.5px solid #86EFAC; border-radius:8px; padding:10px 12px; font-size:0.86rem; font-weight:700; color:#0B3D6E; white-space:pre-wrap; margin-bottom:12px;">{edited_final.strip() or '-'}</pre>
-                <div style="font-size:0.82rem; color:#1E293B; line-height:1.55;">
-                    <b>• Stasiun / Issue / Valid:</b> {meta['icao']} &bull; {meta['issue']} &bull; Valid <code>{meta['valid']}</code><br>
-                    <b>• Angin &amp; Visibilitas Utama:</b> {meta['wind']} &bull; {meta['vis']}<br>
-                    <b>• Cuaca &amp; Awan Utama:</b> {meta['wx']} &bull; {meta['clouds']}<br>
-                    <b>• Grup Perubahan:</b> {(' | '.join(meta['changes'])) if meta['changes'] else 'Tidak ada grup perubahan'}
-                </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-        st.write("")
-        st.download_button(
-            "⬇️ Download Sandi TAFOR Terkoreksi (.txt)",
-            data=edited_final.strip(),
-            file_name=f"TAF_{meta['icao']}_{tgl_cor:%Y%m%d}_{jam_cor:%H%M}Z.txt",
-            mime="text/plain",
-            use_container_width=True,
-            type="primary",
-            key="taf_cor_dl",
-        )
+    st.caption(
+        "Catatan: validator membantu pemeriksaan struktur, waktu, indikator AMD/COR/CNL, "
+        "WMO BBB, dan kelompok perubahan. Hasil OK bukan jaminan bahwa prakiraan meteorologis "
+        "sudah benar atau layak ditransmisikan; keputusan akhir tetap pada prakirawan."
+    )
 
 
 # ==============================================================================
