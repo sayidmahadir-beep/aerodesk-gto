@@ -3,5 +3,8 @@ pandas
 numpy
 pillow
 openpyxl
+matplotlib
+requests
+python-docx
 gspread
 google-auth
