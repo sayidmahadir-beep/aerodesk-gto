@@ -365,8 +365,6 @@ def _karawo_theme_css() -> str:
     }
     css = """<style>
 [data-testid="stHeader"] { background: transparent; }
-[data-testid="stAppViewContainer"] { background: #F3F8FC !important; }
-[data-testid="stMain"] { background: #F3F8FC !important; }
 .block-container { max-width: 1480px !important; padding-top: 2.0rem !important; padding-bottom: 2.5rem !important; }
 .avi-section { margin: 18px 0 10px 0; padding: 9px 110px 9px 18px; border-radius: 0 12px 12px 0; color: #0B3D6E; font-weight: 800; font-size: 1rem; background: linear-gradient(180deg, #1565C0, #0E8A7E 55%, #1B8A4C) left top / 6px 100% no-repeat, __KRW_ROW__ right 12px center / auto 22px no-repeat, linear-gradient(90deg, #E3F0FB 0%, #E5F6EC 55%, rgba(255,255,255,0) 100%); }
 div.stButton > button, div.stDownloadButton > button, div.stFormSubmitButton > button { border-radius: 10px !important; min-height: 42px !important; font-weight: 700 !important; color: #fff !important; border: 1px solid rgba(158,226,191,.55) !important; background: linear-gradient(135deg, #1565C0 0%, #0E8A7E 60%, #1B8A4C 100%) !important; }
