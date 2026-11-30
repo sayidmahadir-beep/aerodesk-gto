@@ -1051,11 +1051,181 @@ def render_trend_forecast():
 # ==============================================================================
 # 9. MENU 4: KOREKSI TAFOR SESUAI ICAO (ANNEX 3) + PREVIEW
 # ==============================================================================
+def _analyze_and_fix_taf(raw_text: str, mode_label: str, seq_letter: str, tgl_amd: dt.date, jam_amd: dt.time) -> tuple[str, list[tuple[str, str]], dict]:
+    """Memeriksa sandi TAF/TAFOR mentah sesuai aturan ICAO Annex 3 dan menyusun sandi terkoreksi."""
+    checks: list[tuple[str, str]] = []
+    meta = {
+        "jenis": mode_label.split()[0],
+        "icao": "-",
+        "issue": "-",
+        "valid": "-",
+        "wind": "-",
+        "vis": "-",
+        "wx": "-",
+        "clouds": "-",
+        "changes": [],
+    }
+
+    cleaned = re.sub(r"\s+", " ", str(raw_text or "").strip().upper())
+    if not cleaned:
+        return "", [("warn", "Sandi TAFOR masih kosong. Silakan tempel sandi TAF/TAFOR pada kotak input.")], meta
+
+    had_end_sign = cleaned.endswith("=")
+    body = cleaned.rstrip("=").strip()
+    tokens = body.split(" ")
+
+    # Deteksi awalan TAF / TAF AMD / TAF COR
+    idx = 0
+    if tokens and tokens[0] in ("TAF", "TAFOR"):
+        if tokens[0] == "TAFOR":
+            checks.append(("warn", "Awalan `TAFOR` diganti menjadi **`TAF`** sesuai standar kode ICAO Annex 3."))
+        idx += 1
+        if idx < len(tokens) and tokens[idx] in ("AMD", "COR", "RTD"):
+            if tokens[idx] == "RTD":
+                checks.append(("warn", "Indikator `RTD` tidak digunakan pada baris teks ICAO; disesuaikan dengan mode koreksi yang dipilih."))
+            idx += 1
+    else:
+        checks.append(("warn", "Awalan `TAF` tidak ditemukan di awal sandi, otomatis ditambahkan."))
+
+    # Deteksi kode ICAO bandara (4 karakter)
+    icao_code = "WAMG"
+    if idx < len(tokens) and re.fullmatch(r"[A-Z0-9]{4}", tokens[idx]):
+        icao_code = tokens[idx]
+        idx += 1
+        checks.append(("ok", f"Kode stasiun ICAO terdeteksi: **`{icao_code}`**."))
+    else:
+        checks.append(("warn", "Kode stasiun ICAO 4 huruf tidak terbaca jelas, menggunakan default **`WAMG`**."))
+
+    # Deteksi waktu terbit DDHHMMZ
+    orig_issue = f"{tgl_amd:%d}{jam_amd:%H%M}Z"
+    if idx < len(tokens) and re.fullmatch(r"\d{6}Z?", tokens[idx]):
+        tok_iss = tokens[idx]
+        if not tok_iss.endswith("Z"):
+            tok_iss += "Z"
+            checks.append(("warn", f"Huruf **`Z`** ditambahkan pada waktu terbit (`{tok_iss}`)."))
+        else:
+            checks.append(("ok", f"Format waktu terbit valid: **`{tok_iss}`**."))
+        orig_issue = tok_iss
+        idx += 1
+    else:
+        checks.append(("warn", f"Grup waktu terbit (`DDHHMMZ`) tidak ditemukan, diisi otomatis **`{orig_issue}`**."))
+
+    # Deteksi periode validitas DDHH/DDHH
+    orig_valid = f"{tgl_amd:%d}00/{tgl_amd:%d}24"
+    if idx < len(tokens) and re.fullmatch(r"\d{4}/\d{4}", tokens[idx]):
+        orig_valid = tokens[idx]
+        checks.append(("ok", f"Periode validitas TAF asli: **`{orig_valid}`**."))
+        idx += 1
+    elif idx < len(tokens) and re.fullmatch(r"\d{6}", tokens[idx]):
+        # Format lama 6 digit DDHHHH -> konversi ke DDHH/DDHH
+        raw_v = tokens[idx]
+        orig_valid = f"{raw_v[:4]}/{raw_v[:2]}{raw_v[4:]}"
+        checks.append(("warn", f"Format validitas lama (`{raw_v}`) dikonversi ke format 24/30 jam ICAO **`{orig_valid}`**."))
+        idx += 1
+    else:
+        checks.append(("warn", f"Periode validitas (`DDHH/DDHH`) tidak ditemukan, diisi **`{orig_valid}`**."))
+
+    rest_tokens = tokens[idx:]
+
+    # Perapihan token meteorologi pada sisa sandi
+    fixed_rest = []
+    for tok in rest_tokens:
+        # Perbaiki penulisan angin tanpa KT atau gust keliru
+        m_wind = re.fullmatch(r"(\d{3}|VRB)(\d{2,3})(?:G(\d{2,3}))?(?:KT|MPS)?", tok)
+        if m_wind and not tok.endswith("KT") and not tok.endswith("MPS"):
+            tok_new = f"{m_wind.group(1)}{m_wind.group(2)}{('G' + m_wind.group(3)) if m_wind.group(3) else ''}KT"
+            checks.append(("warn", f"Satuan **`KT`** ditambahkan pada grup angin (`{tok}` → `{tok_new}`)."))
+            tok = tok_new
+        fixed_rest.append(tok)
+
+    # Susun prefix & waktu sesuai jenis koreksi ICAO
+    new_issue = f"{tgl_amd:%d}{jam_amd:%H%M}Z"
+    wmo_hdr = f"FTID31 {icao_code} {tgl_amd:%d}{jam_amd:%H%M}"
+
+    if mode_label.startswith("TAF COR"):
+        prefix_icao = f"TAF COR {icao_code} {orig_issue} {orig_valid}"
+        wmo_hdr += f" CC{seq_letter}"
+        final_valid = orig_valid
+        final_issue = orig_issue
+        checks.append(("ok", f"**`TAF COR`**: Mempertahankan waktu terbit (`{orig_issue}`) & masa berlaku asli (`{orig_valid}`), dengan indikator WMO **`CC{seq_letter}`**."))
+    elif mode_label.startswith("TAF AMD") and "CNL" not in mode_label:
+        # Masa berlaku AMD dimulai dari jam terbit AMD sampai akhir validitas TAF asli
+        end_valid_part = orig_valid.split("/")[-1]
+        amd_valid = f"{tgl_amd:%d}{jam_amd:%H}/{end_valid_part}"
+        prefix_icao = f"TAF AMD {icao_code} {new_issue} {amd_valid}"
+        wmo_hdr += f" AA{seq_letter}"
+        final_valid = amd_valid
+        final_issue = new_issue
+        checks.append(("ok", f"**`TAF AMD`**: Waktu terbit diperbarui ke **`{new_issue}`** dan masa berlaku disesuaikan menjadi **`{amd_valid}`** (hingga akhir TAF asli), indikator WMO **`AA{seq_letter}`**."))
+    elif "CNL" in mode_label:
+        end_valid_part = orig_valid.split("/")[-1]
+        cnl_valid = f"{tgl_amd:%d}{jam_amd:%H}/{end_valid_part}"
+        prefix_icao = f"TAF AMD {icao_code} {new_issue} {cnl_valid} CNL"
+        wmo_hdr += f" AA{seq_letter}"
+        fixed_rest = []
+        final_valid = cnl_valid
+        final_issue = new_issue
+        checks.append(("ok", f"**Pembatalan TAF (ICAO Template A5-1)**: Menggunakan format **`TAF AMD ... {cnl_valid} CNL=`** (bukan `TAF CNL`)."))
+    else:
+        prefix_icao = f"TAF {icao_code} {orig_issue} {orig_valid}"
+        final_valid = orig_valid
+        final_issue = orig_issue
+
+    if not had_end_sign:
+        checks.append(("warn", "Tanda akhir berita **`=`** belum ada di akhir sandi, otomatis ditambahkan."))
+    else:
+        checks.append(("ok", "Tanda penutup berita **`=`** sudah sesuai."))
+
+    # Ekstrak ringkasan parameter untuk preview terjemahan
+    main_weather_tokens = []
+    chg_groups = []
+    cur_chg = []
+    in_change = False
+    for tok in fixed_rest:
+        if tok in ("BECMG", "TEMPO", "PROB30", "PROB40") or re.fullmatch(r"FM\d{6}", tok):
+            if cur_chg:
+                chg_groups.append(" ".join(cur_chg))
+            cur_chg = [tok]
+            in_change = True
+        elif in_change:
+            cur_chg.append(tok)
+        else:
+            main_weather_tokens.append(tok)
+    if cur_chg:
+        chg_groups.append(" ".join(cur_chg))
+
+    clouds_found = []
+    wx_found = []
+    for tok in main_weather_tokens:
+        if re.fullmatch(r"(\d{3}|VRB)\d{2,3}(G\d{2,3})?(KT|MPS)", tok):
+            meta["wind"] = tok
+        elif tok == "CAVOK" or re.fullmatch(r"\d{4}", tok):
+            meta["vis"] = "CAVOK (≥ 10 km, tanpa awan/cuaca signifikan)" if tok == "CAVOK" else f"{int(tok)} meter"
+        elif re.fullmatch(r"(FEW|SCT|BKN|OVC)\d{3}(CB|TCU)?", tok) or tok == "NSC":
+            clouds_found.append(tok)
+        elif not tok.startswith(("TX", "TN")):
+            wx_found.append(tok)
+
+    meta["icao"] = icao_code
+    meta["issue"] = final_issue
+    meta["valid"] = final_valid
+    meta["wx"] = ", ".join(wx_found) if wx_found else ("DIBATALKAN (CNL)" if "CNL" in mode_label else "Tidak ada cuaca signifikan")
+    meta["clouds"] = ", ".join(clouds_found) if clouds_found else "-"
+    meta["changes"] = chg_groups
+
+    body_final = f"{prefix_icao} {' '.join(fixed_rest)}".strip() + "="
+    full_message = f"{wmo_hdr}\n{body_final}"
+    return full_message, checks, meta
+
+
+
+# Validator tambahan: tidak menggantikan fungsi koreksi otomatis yang sudah ada.
 def _validate_taf_message(raw_text: str) -> tuple[list[dict], dict]:
     """Validasi konservatif struktur dan kelompok TAF. Tidak mengubah sandi asli."""
     findings: list[dict] = []
     meta = {"icao": "-", "issue": "-", "valid": "-", "wind": [], "visibility": [],
-            "weather": [], "clouds": [], "changes": [], "raw_taf": "", "wmo": ""}
+            "weather": [], "clouds": [], "changes": [], "raw_taf": "", "wmo": "",
+            "jenis": "ROUTINE", "bbb": "-", "bbb_type": "Tanpa BBB"}
 
     def add(level: str, group: str, token: str, message: str, suggestion: str = ""):
         findings.append({"level": level, "group": group, "token": token or "-",
@@ -1079,10 +1249,24 @@ def _validate_taf_message(raw_text: str) -> tuple[list[dict], dict]:
     if taf_idx > 0:
         wmo = lines[taf_idx - 1].split()
         if len(wmo) >= 3 and re.fullmatch(r"[A-Z]{4}", wmo[1]) and re.fullmatch(r"\d{6}", wmo[2]):
-            add("OK", "WMO heading", " ".join(wmo[:3]), "Pola dasar WMO heading terdeteksi.")
+            bbb = wmo[3] if len(wmo) >= 4 else "-"
+            meta["bbb"] = bbb
+            if bbb == "-":
+                meta["bbb_type"] = "Tanpa BBB"
+            elif re.fullmatch(r"AA[A-Z]", bbb):
+                meta["bbb_type"] = "Amendemen"
+            elif re.fullmatch(r"CC[A-Z]", bbb):
+                meta["bbb_type"] = "Koreksi"
+            elif re.fullmatch(r"RR[A-Z]", bbb):
+                meta["bbb_type"] = "Terlambat/delayed"
+            else:
+                meta["bbb_type"] = "Kode BBB lain/perlu verifikasi"
+            add("OK", "WMO heading", " ".join(wmo[:4]), "Pola dasar WMO heading terdeteksi." if bbb == "-" else f"WMO heading terdeteksi dengan BBB {bbb} ({meta['bbb_type']}).")
+            if len(wmo) > 4:
+                add("WARNING", "WMO heading", " ".join(wmo[4:]), "Ada token tambahan setelah BBB yang belum diperiksa oleh validator.")
         else:
             add("WARNING", "WMO heading", meta["wmo"], "WMO heading ada, tetapi pola dasarnya tidak dapat dipastikan oleh pemeriksaan ini.",
-                "Periksa TTAAii, CCCC, dan DDHHMM sesuai prosedur distribusi yang digunakan.")
+                "Periksa TTAAii, CCCC, DDHHMM, dan BBB sesuai prosedur distribusi yang digunakan.")
 
     raw = meta["raw_taf"]
     has_end = raw.endswith("=")
@@ -1105,6 +1289,29 @@ def _validate_taf_message(raw_text: str) -> tuple[list[dict], dict]:
         i += 1
     else:
         meta["jenis"] = "ROUTINE"
+
+    # BBB adalah bagian dari WMO abbreviated heading, bukan bagian dari baris TAF.
+    bbb = meta.get("bbb", "-")
+    if meta["jenis"] == "AMD":
+        if bbb.startswith("CC"):
+            add("ERROR", "Kesesuaian AMD/BBB", bbb, "TAF AMD tidak konsisten dengan BBB kelompok koreksi (CCx).", "Periksa apakah berita merupakan amendemen (AAx) atau koreksi (CCx).")
+        elif bbb.startswith("AA"):
+            add("OK", "Kesesuaian AMD/BBB", bbb, "Indikator TAF AMD konsisten dengan BBB amendemen (AAx).")
+        elif bbb != "-":
+            add("WARNING", "Kesesuaian AMD/BBB", bbb, "BBB tidak dikenali sebagai kelompok amendemen AAx.")
+        else:
+            add("WARNING", "Kesesuaian AMD/BBB", "-", "TAF AMD tidak disertai BBB. BBB dapat bersifat opsional sesuai prosedur distribusi yang berlaku; verifikasi aturan lokal.")
+    elif meta["jenis"] == "COR":
+        if bbb.startswith("AA"):
+            add("ERROR", "Kesesuaian COR/BBB", bbb, "TAF COR tidak konsisten dengan BBB kelompok amendemen (AAx).", "Periksa apakah berita merupakan koreksi (CCx) atau amendemen (AAx).")
+        elif bbb.startswith("CC"):
+            add("OK", "Kesesuaian COR/BBB", bbb, "Indikator TAF COR konsisten dengan BBB koreksi (CCx).")
+        elif bbb != "-":
+            add("WARNING", "Kesesuaian COR/BBB", bbb, "BBB tidak dikenali sebagai kelompok koreksi CCx.")
+        else:
+            add("WARNING", "Kesesuaian COR/BBB", "-", "TAF COR tidak disertai BBB. Verifikasi ketentuan distribusi yang berlaku.")
+    elif bbb.startswith(("AA", "CC")):
+        add("WARNING", "Kesesuaian jenis berita/BBB", bbb, "WMO BBB menunjukkan amendemen/koreksi, tetapi baris TAF tidak mencantumkan AMD/COR.", "Pastikan indikator berita dan BBB merujuk pada tindakan yang sama.")
 
     if i >= len(tok) or not re.fullmatch(r"[A-Z]{4}", tok[i]):
         add("ERROR", "Kode lokasi", tok[i] if i < len(tok) else "-", "Kode lokasi ICAO harus terdiri dari empat huruf.")
@@ -1131,15 +1338,30 @@ def _validate_taf_message(raw_text: str) -> tuple[list[dict], dict]:
         valid = tok[i]
         a, b = valid.split("/")
         vals_ok = (1 <= int(a[:2]) <= 31 and 1 <= int(b[:2]) <= 31 and
-                   0 <= int(a[2:]) <= 24 and 0 <= int(b[2:]) <= 24)
+                   0 <= int(a[2:]) <= 23 and 0 <= int(b[2:]) <= 23)
         meta["valid"] = valid
         add("OK" if vals_ok else "ERROR", "Periode validitas", valid,
             "Format DDHH/DDHH terdeteksi." if vals_ok else "Tanggal atau jam periode validitas berada di luar rentang yang diperiksa.")
     i += 1
 
+    # Simpan periode dasar dan periksa rentang waktu, bukan hanya pola DDHH/DDHH.
+    base_period = None
+    if meta.get("valid") and re.fullmatch(r"\d{4}/\d{4}", meta["valid"]):
+        base_period = meta["valid"]
+
     groups = tok[i:]
+    # TAF cancellation adalah bentuk berita tersendiri; tidak memerlukan grup cuaca.
+    if "CNL" in groups:
+        if groups == ["CNL"]:
+            add("OK", "Pembatalan TAF (CNL)", "CNL", "Format pembatalan dikenali. Kelompok meteorologi tidak diwajibkan pada berita pembatalan.")
+            if meta["jenis"] == "COR":
+                add("WARNING", "Jenis berita CNL", "TAF COR ... CNL", "Pembatalan dengan indikator COR perlu dikonfirmasi terhadap prosedur penerbitan nasional/lokal.")
+            return findings, meta
+        else:
+            add("ERROR", "Pembatalan TAF (CNL)", " ".join(groups), "CNL harus menjadi satu-satunya kelompok setelah periode validitas; ditemukan token tambahan atau kelompok prakiraan setelah CNL.", "Periksa format pembatalan. Contoh: TAF WAMG 300800Z 3006/0106 CNL=")
+            return findings, meta
     if not groups:
-        add("ERROR", "Kelompok meteorologi", "-", "Kelompok meteorologi setelah periode validitas tidak ditemukan.")
+        add("ERROR", "Kelompok meteorologi", "-", "Kelompok meteorologi setelah periode validitas tidak ditemukan. Jika bermaksud membatalkan TAF, gunakan CNL sesuai format.")
         return findings, meta
 
     wind_re = re.compile(r"^(\d{3}|VRB)(\d{2,3})(G(\d{2,3}))?(KT|MPS)$")
@@ -1147,6 +1369,8 @@ def _validate_taf_message(raw_text: str) -> tuple[list[dict], dict]:
     wx_codes = {"DZ", "RA", "SN", "SG", "IC", "PL", "GR", "GS", "UP", "BR", "FG", "FU", "VA", "DU", "SA", "HZ", "PY", "PO", "SQ", "FC", "SS", "DS", "TS", "SH", "FZ", "MI", "PR", "BC", "DR", "BL", "VC"}
     change_markers = {"TEMPO", "BECMG", "PROB30", "PROB40"}
     recognized = set()
+    change_periods = []
+    fm_times = []
     for n, token in enumerate(groups):
         if token in change_markers:
             meta["changes"].append(token)
@@ -1161,16 +1385,19 @@ def _validate_taf_message(raw_text: str) -> tuple[list[dict], dict]:
             else:
                 recognized.add(n+1)
                 a, b = groups[n+1].split("/")
-                if not (1 <= int(a[:2]) <= 31 and 1 <= int(b[:2]) <= 31 and int(a[2:]) <= 24 and int(b[2:]) <= 24):
+                if not (1 <= int(a[:2]) <= 31 and 1 <= int(b[:2]) <= 31 and 0 <= int(a[2:]) <= 23 and 0 <= int(b[2:]) <= 23):
                     add("ERROR", "Periode kelompok perubahan", groups[n+1], "Nilai tanggal/jam pada periode kelompok perubahan tidak valid.")
                 else:
-                    add("OK", "Periode kelompok perubahan", groups[n+1], "Format periode kelompok perubahan terdeteksi.")
+                    change_periods.append((token, groups[n+1]))
+                    add("OK", "Periode kelompok perubahan", groups[n+1], "Format periode kelompok perubahan terdeteksi; konsistensi waktunya diperiksa terpisah.")
         elif re.fullmatch(r"FM\d{6}", token):
             recognized.add(n)
             dd, hh, mm = int(token[2:4]), int(token[4:6]), int(token[6:8])
             good = 1 <= dd <= 31 and 0 <= hh <= 23 and 0 <= mm <= 59
+            fm_times.append((token, f"{dd:02d}{hh:02d}", mm))
+            meta["changes"].append("FM")
             add("OK" if good else "ERROR", "Kelompok FM", token,
-                "Format FM terdeteksi." if good else "Tanggal/jam pada kelompok FM tidak valid.")
+                "Format FMDDHHMM terdeteksi." if good else "Tanggal/jam pada kelompok FM tidak valid.")
         elif token in ("CAVOK", "NSC", "NCD", "SKC", "CLR", "VV///"):
             recognized.add(n)
             if token == "CAVOK": meta["visibility"].append(token)
@@ -1207,6 +1434,99 @@ def _validate_taf_message(raw_text: str) -> tuple[list[dict], dict]:
         elif re.fullmatch(r"WS\w+", token):
             recognized.add(n); add("OK", "Windshear", token, "Kelompok wind shear dikenali; detail format perlu pemeriksaan sesuai prosedur lokal.")
 
+    # Pemeriksaan kronologi periode validitas TAF dan kelompok perubahan.
+    # Karena sandi hanya memuat DDHH (tanpa bulan/tahun), untuk pergantian bulan
+    # diuji kemungkinan panjang bulan 28, 29, 30, dan 31 hari.
+    def _ddhh_parts(value: str):
+        day, hour = int(value[:2]), int(value[2:])
+        return day, hour
+
+    def _duration_hours(start: str, end: str) -> int:
+        sd, sh = _ddhh_parts(start)
+        ed, eh = _ddhh_parts(end)
+        delta = (ed - sd) * 24 + (eh - sh)
+        if delta < 0:
+            candidates = [delta + days * 24 for days in (28, 29, 30, 31)]
+            positive = [value for value in candidates if value > 0]
+            return min(positive) if positive else delta
+        return delta
+
+    def _offset_from_base(start: str, point: str) -> int:
+        sd, sh = _ddhh_parts(start)
+        pd, ph = _ddhh_parts(point)
+        delta = (pd - sd) * 24 + (ph - sh)
+        if delta < 0:
+            delta += 28 * 24
+        return delta
+
+    if base_period:
+        base_start, base_end = base_period.split("/")
+        base_duration = _duration_hours(base_start, base_end)
+        if base_duration <= 0:
+            add("ERROR", "Kronologi periode validitas", base_period,
+                "Waktu akhir periode validitas tidak berada setelah waktu awal.",
+                "Periksa DDHH awal/akhir dan kemungkinan salah ketik tanggal.")
+        elif base_duration > 30:
+            add("ERROR", "Durasi periode validitas", base_period,
+                f"Periode validitas terhitung sekitar {base_duration} jam; melebihi batas maksimum 30 jam yang digunakan validator.",
+                "Periksa kembali DDHH awal/akhir. Pastikan tanggal awal dan akhir sesuai waktu penerbitan TAF.")
+        else:
+            add("OK", "Durasi periode validitas", base_period,
+                f"Durasi periode validitas sekitar {base_duration} jam dan tidak melebihi 30 jam.")
+
+        for change_type, period in change_periods:
+            ch_start, ch_end = period.split("/")
+            ch_duration = _duration_hours(ch_start, ch_end)
+            start_offset = _offset_from_base(base_start, ch_start)
+            end_offset = start_offset + ch_duration
+            if ch_duration <= 0:
+                add("ERROR", "Kronologi kelompok perubahan", period,
+                    f"Periode {change_type} memiliki waktu akhir yang tidak setelah waktu awal.",
+                    "Periksa kembali tanggal dan jam pada kelompok perubahan.")
+            elif ch_duration > 30:
+                add("ERROR", "Durasi kelompok perubahan", period,
+                    f"Durasi {change_type} sekitar {ch_duration} jam; periksa kembali rentang waktunya.")
+            elif start_offset > base_duration or end_offset > base_duration:
+                add("ERROR", "Kesesuaian periode perubahan", period,
+                    f"Periode {change_type} berada di luar periode validitas TAF utama ({base_period}).",
+                    "Sesuaikan periode TEMPO/BECMG/PROB agar seluruhnya berada di dalam periode validitas TAF.")
+            else:
+                add("OK", "Kesesuaian periode perubahan", period,
+                    f"Periode {change_type} berada dalam rentang validitas TAF utama.")
+            if change_type == "BECMG" and ch_duration > 4:
+                add("ERROR", "Durasi BECMG", period, f"Periode BECMG berlangsung {ch_duration} jam; melebihi batas 4 jam yang digunakan pemeriksaan ini.", "Periksa kembali periode perubahan bertahap dan ketentuan nasional yang berlaku.")
+            elif change_type == "BECMG" and ch_duration > 2:
+                add("WARNING", "Durasi BECMG", period, f"Periode BECMG berlangsung {ch_duration} jam; durasi lebih dari 2 jam perlu verifikasi terhadap kondisi dan ketentuan yang berlaku.")
+            if change_type == "TEMPO":
+                add("WARNING", "Makna TEMPO", period, "Validator memeriksa rentang waktunya, tetapi tidak dapat memastikan dari sandi saja bahwa setiap fluktuasi berlangsung kurang dari 1 jam dan total periode fluktuasi kurang dari setengah interval tersebut.", "Pastikan karakter fluktuasi sementara sesuai definisi TEMPO.")
+
+        # FM harus jatuh di dalam validitas TAF dan tersusun kronologis.
+        fm_offsets = []
+        for fm_token, fm_ddhh, fm_mm in fm_times:
+            fm_offset = _offset_from_base(base_start, fm_ddhh)
+            fm_offsets.append((fm_token, fm_offset))
+            if fm_mm != 0:
+                add("WARNING", "Waktu kelompok FM", fm_token, "FM menggunakan menit selain 00. Verifikasi ketentuan format dan penerbitan yang berlaku.")
+            if fm_offset < 0 or fm_offset >= base_duration:
+                add("ERROR", "Kesesuaian waktu FM", fm_token, f"Waktu FM berada di luar periode validitas TAF ({base_period}).")
+            else:
+                add("OK", "Kesesuaian waktu FM", fm_token, "Waktu mulai FM berada di dalam periode validitas TAF.")
+        if len(fm_offsets) > 1:
+            ordered = [x[1] for x in fm_offsets]
+            if ordered != sorted(ordered) or len(set(ordered)) != len(ordered):
+                add("ERROR", "Urutan kelompok FM", ", ".join(x[0] for x in fm_offsets), "Kelompok FM tidak tersusun kronologis atau terdapat waktu FM duplikat.")
+            else:
+                add("OK", "Urutan kelompok FM", ", ".join(x[0] for x in fm_offsets), "Kelompok FM tersusun kronologis.")
+
+    # PROB tidak digunakan untuk menyatakan perubahan bertahap BECMG.
+    for n, token in enumerate(groups):
+        if token in ("PROB30", "PROB40"):
+            next_token = groups[n + 1] if n + 1 < len(groups) else ""
+            if next_token == "BECMG":
+                add("ERROR", "Kombinasi PROB/BECMG", token + " BECMG", "PROB tidak boleh dikombinasikan dengan BECMG.")
+            elif next_token not in ("TEMPO",) and not re.fullmatch(r"\d{4}/\d{4}", next_token):
+                add("ERROR", "Kelompok PROB", token, "PROB30/PROB40 harus diikuti periode waktu atau TEMPO beserta periode waktunya.")
+
     # Pemeriksaan urutan dasar: angin dan visibilitas biasanya mendahului cuaca/awan.
     if not meta["wind"]:
         add("WARNING", "Angin", "-", "Kelompok angin tidak terdeteksi. Pastikan memang tidak ada kelompok angin yang dimaksudkan.")
@@ -1229,78 +1549,120 @@ def _validate_taf_message(raw_text: str) -> tuple[list[dict], dict]:
 
 
 def render_taf_correction():
-    st.markdown('<div class="avi-section">🛠️ VALIDATOR &amp; KOREKTOR SANDI TAF / TAFOR • ICAO ANNEX 3</div>', unsafe_allow_html=True)
+    st.markdown('<div class="avi-section">🛠️ KOREKSI &amp; VALIDASI BERITA TAFOR / TAF SESUAI ICAO ANNEX 3</div>', unsafe_allow_html=True)
 
-    with st.expander("ℹ️ Cara kerja validator", expanded=False):
+    with st.expander("ℹ️ Aturan Koreksi TAFOR / TAF Menurut ICAO Annex 3 (Bab 6 & Appendix 5)", expanded=False):
         st.markdown("""
-        Validator memeriksa struktur berita, kode lokasi, waktu penerbitan, periode validitas, angin, visibilitas, cuaca, awan, kelompok perubahan, dan tanda penutup.
-
-        **ERROR** = ada format/struktur yang tidak sesuai pemeriksaan. **WARNING** = perlu verifikasi manual karena token atau konteks belum dapat dipastikan. **OK** = pola kelompok berhasil dikenali.
-
-        Pemeriksaan otomatis ini merupakan alat bantu quality control, bukan pengganti penilaian prakirawan atau dokumen ICAO/nasional yang berlaku. Sandi asli tidak akan diubah diam-diam.
+        * **`TAF COR` (Corrected):** Digunakan **hanya untuk memperbaiki kesalahan ketik (*typo*), salah sandi, atau salah format** tanpa mengubah makna prakiraan cuaca. Waktu terbit & masa berlaku (`DDHH/DDHH`) tetap mengikuti TAF asli; header WMO menggunakan **`CCA` / `CCB`**.
+        * **`TAF AMD` (Amended):** Digunakan apabila prakiraan cuaca yang berlaku **tidak lagi mewakili kondisi cuaca yang diprakirakan** (melewati *amendment criteria* ICAO). Waktu terbit (`DDHHMMZ`) dan jam awal masa berlaku diubah ke waktu terbit AMD; header WMO menggunakan **`AAA` / `AAB`**.
+        * **`TAF AMD ... CNL` (Cancelled):** Pembatalan TAF (misal bandara tutup operasional) ditulis sebagai **`TAF AMD [ICAO] [DDHHMMZ] [DDHH/DDHH] CNL=`** (tidak memakai `TAF CNL`).
         """)
 
     default_sample = "TAF WAMG 300500Z 3006/0106 12010KT 9999 FEW020 SCT025 TEMPO 3008/3012 3000 TSRA BKN015CB="
-    raw_taf = st.text_area(
-        "Tempelkan sandi TAF/TAFOR (dapat disertai WMO heading):",
-        value=default_sample,
-        height=150,
-        key="taf_raw_input",
-        help="Tempelkan sandi apa adanya. Validator tidak akan mengubah kode lokasi, waktu, atau kelompok meteorologi secara otomatis.",
+
+    c1, c2, c3, c4 = st.columns([1.6, 0.8, 1, 1])
+    now_u = dt.datetime.now(dt.timezone.utc)
+    mode_cor = c1.selectbox(
+        "Jenis Tindakan ICAO:",
+        [
+            "TAF COR (Koreksi Kesalahan Ketik / Format)",
+            "TAF AMD (Amendemen Perubahan Cuaca Signifikan)",
+            "TAF AMD ... CNL (Pembatalan TAFOR / Cancel)",
+            "Validasi Format Saja (TAF Rutin)",
+        ],
+        key="taf_cor_mode",
     )
+    seq_let = c2.selectbox("Urutan ke-:", ["A", "B", "C", "D"], help="A = koreksi/amendemen ke-1 (CCA/AAA), B = ke-2 (CCB/AAB), dst.", key="taf_cor_seq")
+    tgl_cor = c3.date_input("Tanggal Koreksi/AMD (UTC):", now_u.date(), key="taf_cor_tgl")
+    jam_cor = c4.time_input("Jam Koreksi/AMD (UTC):", now_u.time().replace(second=0, microsecond=0), step=60, key="taf_cor_jam")
 
-    findings, meta = _validate_taf_message(raw_taf)
-    errors = sum(x["level"] == "ERROR" for x in findings)
-    warnings = sum(x["level"] == "WARNING" for x in findings)
-    oks = sum(x["level"] == "OK" for x in findings)
-    total = len(findings)
-    status = "ERROR DITEMUKAN" if errors else ("PERLU VERIFIKASI" if warnings else "LOLOS PEMERIKSAAN FORMAT")
+    col_in, col_out = st.columns(2, gap="large")
+    with col_in:
+        st.markdown("#### 📥 1. Sandi TAFOR / TAF Awal (Input)")
+        raw_taf = st.text_area(
+            "Tempelkan sandi TAF/TAFOR yang akan dikoreksi:",
+            value=default_sample,
+            height=175,
+            key="taf_raw_input",
+            help="Anda dapat menempelkan sandi TAF 1 baris atau 2 baris (dengan WMO header).",
+        )
+        # Jika input berisi 2 baris (ada WMO header di baris pertama), ambil baris TAF-nya untuk diproses
+        raw_lines = [ln.strip() for ln in raw_taf.splitlines() if ln.strip()]
+        taf_line_to_parse = next((ln for ln in raw_lines if ln.upper().startswith(("TAF", "TAFOR"))), raw_lines[-1] if raw_lines else "")
 
-    st.markdown("#### 📊 Ringkasan hasil validasi")
-    k1, k2, k3, k4 = st.columns(4)
-    k1.metric("Status", status)
-    k2.metric("OK", oks)
-    k3.metric("Warning", warnings)
-    k4.metric("Error", errors)
+        fixed_msg, check_list, meta = _analyze_and_fix_taf(taf_line_to_parse, mode_cor, seq_let, tgl_cor, jam_cor)
 
-    if errors:
-        st.error(f"Ditemukan {errors} kesalahan format/struktur. Periksa rincian di bawah sebelum berita digunakan.")
-    elif warnings:
-        st.warning(f"Tidak ditemukan error keras, tetapi ada {warnings} hal yang perlu diverifikasi oleh prakirawan.")
-    elif raw_taf.strip():
-        st.success("Seluruh kelompok yang diperiksa berhasil dikenali. Tetap lakukan pemeriksaan meteorologis akhir sebelum transmisi.")
+        st.markdown("#### 🔍 Hasil Pemeriksaan Aturan ICAO")
+        for level, msg in check_list:
+            if level == "ok":
+                st.success(f"✅ {msg}")
+            else:
+                st.warning(f"⚠️ {msg}")
 
-    st.markdown("#### 🔎 Hasil pemeriksaan per kelompok")
-    if findings:
-        for item in findings:
-            with st.container(border=True):
-                c1, c2 = st.columns([1, 4])
-                level = item["level"]
-                if level == "OK": c1.success("OK")
-                elif level == "ERROR": c1.error("ERROR")
-                else: c1.warning("WARNING")
-                c2.markdown(f"**{item['group']}** · `{item['token']}`  \n{item['message']}")
-                if item["suggestion"]:
-                    c2.caption("Saran: " + item["suggestion"])
+        st.markdown("#### 🧪 Quality Control TAF (AMD/COR/CNL, BBB, dan grup perubahan)")
+        qc_findings, qc_meta = _validate_taf_message(raw_taf)
+        qc_errors = sum(x["level"] == "ERROR" for x in qc_findings)
+        qc_warnings = sum(x["level"] == "WARNING" for x in qc_findings)
+        q1, q2 = st.columns(2)
+        q1.metric("ERROR", qc_errors)
+        q2.metric("WARNING", qc_warnings)
+        for item in qc_findings:
+            label = f"{item['group']} · {item['token']} — {item['message']}"
+            if item["level"] == "ERROR":
+                st.error(label)
+            elif item["level"] == "WARNING":
+                st.warning(label)
+            else:
+                st.success(label)
+            if item.get("suggestion"):
+                st.caption("Saran: " + item["suggestion"])
 
-    st.markdown("#### 👁️ Ringkasan sandi yang berhasil dibaca")
-    a, b = st.columns(2)
-    a.markdown(f"**Stasiun:** `{meta['icao']}`  \n**Waktu terbit:** `{meta['issue']}`  \n**Validitas:** `{meta['valid']}`")
-    b.markdown(f"**Angin:** {', '.join(meta['wind']) or '-'}  \n**Visibilitas:** {', '.join(meta['visibility']) or '-'}  \n**Awan:** {', '.join(meta['clouds']) or '-'}")
-    st.caption("Cuaca signifikan: " + (", ".join(meta["weather"]) or "-") + " | Kelompok perubahan: " + (", ".join(meta["changes"]) or "-"))
+    with col_out:
+        st.markdown("#### 📤 2. Sandi Hasil Koreksi (Editable & Siap Kirim)")
+        sig_taf = (fixed_msg,)
+        if st.session_state.get("taf_cor_sig") != sig_taf:
+            st.session_state["taf_cor_edited"] = fixed_msg
+            st.session_state["taf_cor_sig"] = sig_taf
 
-    st.markdown("#### 📄 Sandi asli dan salinan untuk pemeriksaan manual")
-    st.code(raw_taf.strip() or "-", language="text")
-    st.download_button(
-        "⬇️ Unduh hasil pemeriksaan (.txt)",
-        data=(f"STATUS: {status}\nOK: {oks}\nWARNING: {warnings}\nERROR: {errors}\n\n" +
-              "\n".join(f"[{x['level']}] {x['group']} | {x['token']} | {x['message']}" for x in findings) +
-              "\n\nSANDI ASLI:\n" + raw_taf.strip()),
-        file_name=f"VALIDASI_TAF_{meta['icao']}_{dt.datetime.now(dt.timezone.utc):%Y%m%d_%H%M}Z.txt",
-        mime="text/plain",
-        use_container_width=True,
-        key="taf_validator_report_dl",
-    )
+        edited_final = st.text_area(
+            "Edit detail cuaca/sandi hasil koreksi bila diperlukan:",
+            key="taf_cor_edited",
+            height=175,
+        )
+
+        st.markdown("#### 👁️ Preview Perbandingan & Ringkasan Sandi")
+        st.markdown(
+            f"""
+            <div style="border:1.5px solid #8FB8DE; border-radius:14px; background:#FFFFFF; padding:16px 18px; box-shadow:0 4px 14px rgba(11,61,110,.08);">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; border-bottom:1px solid #E2E8F0; padding-bottom:8px;">
+                    <span style="font-weight:800; color:#0B3D6E; font-size:0.95rem;">PREVIEW BERITA ICAO • {meta['icao']}</span>
+                    <span style="padding:3px 10px; border-radius:999px; background:#E3F0FB; color:#1565C0; font-weight:800; font-size:0.78rem;">{meta['jenis']}</span>
+                </div>
+                <div style="font-size:0.78rem; font-weight:700; color:#64748B; margin-bottom:4px;">SANDI SEBELUM KOREKSI:</div>
+                <pre style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:8px; padding:9px 11px; font-size:0.82rem; color:#475569; white-space:pre-wrap; margin-bottom:12px;">{raw_taf.strip() or '-'}</pre>
+                <div style="font-size:0.78rem; font-weight:700; color:#1B8A4C; margin-bottom:4px;">SANDI TERKOREKSI (SIAP TRANSMISI GTS / BMKG SATU):</div>
+                <pre style="background:#F0FDF4; border:1.5px solid #86EFAC; border-radius:8px; padding:10px 12px; font-size:0.86rem; font-weight:700; color:#0B3D6E; white-space:pre-wrap; margin-bottom:12px;">{edited_final.strip() or '-'}</pre>
+                <div style="font-size:0.82rem; color:#1E293B; line-height:1.55;">
+                    <b>• Stasiun / Issue / Valid:</b> {meta['icao']} &bull; {meta['issue']} &bull; Valid <code>{meta['valid']}</code><br>
+                    <b>• Angin &amp; Visibilitas Utama:</b> {meta['wind']} &bull; {meta['vis']}<br>
+                    <b>• Cuaca &amp; Awan Utama:</b> {meta['wx']} &bull; {meta['clouds']}<br>
+                    <b>• Grup Perubahan:</b> {(' | '.join(meta['changes'])) if meta['changes'] else 'Tidak ada grup perubahan'}
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        st.write("")
+        st.download_button(
+            "⬇️ Download Sandi TAFOR Terkoreksi (.txt)",
+            data=edited_final.strip(),
+            file_name=f"TAF_{meta['icao']}_{tgl_cor:%Y%m%d}_{jam_cor:%H%M}Z.txt",
+            mime="text/plain",
+            use_container_width=True,
+            type="primary",
+            key="taf_cor_dl",
+        )
 
 
 # ==============================================================================
