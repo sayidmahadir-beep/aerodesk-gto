@@ -4,6 +4,7 @@ from functools import lru_cache
 from urllib.parse import quote
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 from PIL import Image, ImageDraw, ImageFont, ImageColor, ImageChops
 
 try:
@@ -22,6 +23,10 @@ DAFTAR_FORECASTER = [
     "Wisnu Wijaksana", "Arinta",
 ]
 
+HARI_INDO = ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"]
+BULAN_INDO = ["Januari", "Februari", "Maret", "April", "Mei", "Juni",
+              "Juli", "Agustus", "September", "Oktober", "November", "Desember"]
+
 try:
     from .common import tgl_indo, fetch_cuaca_bmkg, BANDARA_ADM4_MAP
 except Exception:
@@ -31,9 +36,7 @@ except Exception:
     }
 
     def tgl_indo(tgl, format_tipe="d B Y"):
-        bln = ["", "Januari", "Februari", "Maret", "April", "Mei", "Juni",
-               "Juli", "Agustus", "September", "Oktober", "November", "Desember"]
-        return f"{tgl.day} {bln[tgl.month]} {tgl.year}"
+        return f"{tgl.day} {BULAN_INDO[tgl.month - 1]} {tgl.year}"
 
     def fetch_cuaca_bmkg(adm4):
         try:
@@ -44,43 +47,14 @@ except Exception:
             return None, str(e)
 
 
-# ==============================================================================
-# 1. GERBANG KEAMANAN PIN / PASSWORD (AERODESK GTO)
-# ==============================================================================
-def check_pin_gate() -> bool:
-    """Mengunci akses aplikasi dengan PIN/Password sebelum masuk ke ruang kerja."""
-    if st.session_state.get("aerodesk_auth_ok"):
-        return True
-
-    st.markdown(_karawo_theme_css(), unsafe_allow_html=True)
-    st.markdown("""
-    <div class="login-card karawo-hero">
-        <div class="karawo-kicker">BMKG GORONTALO • AVIATION WORKSPACE</div>
-        <div style="font-size:1.85rem;font-weight:850;margin:6px 0;">✈️ AeroDesk GTO</div>
-        <p style="font-size:.88rem;color:#E6F4FB;margin:0;">Masukkan PIN Petugas Forecaster On Duty untuk membuka layanan operasional.</p>
-    </div>
-    """, unsafe_allow_html=True)
-
-    _, col_mid, _ = st.columns([1, 1.2, 1])
-    with col_mid:
-        with st.form("form_pin_aerodesk"):
-            pin_input = st.text_input("Kode PIN Akses Tim:", type="password", placeholder="Masukkan PIN...")
-            submit_pin = st.form_submit_button("🔓 Masuk ke AeroDesk GTO", use_container_width=True, type="primary")
-            if submit_pin:
-                try:
-                    valid_pin = str(st.secrets.get("APP_PIN", "750103"))
-                except Exception:
-                    valid_pin = "750103"
-                if pin_input.strip() == valid_pin:
-                    st.session_state["aerodesk_auth_ok"] = True
-                    st.rerun()
-                else:
-                    st.error("❌ Kode PIN salah. Silakan periksa kembali dengan tim piket.")
-    return False
+def _format_hari_tgl_indo(dtime: dt.datetime) -> str:
+    hari = HARI_INDO[dtime.isoweekday() % 7]
+    bulan = BULAN_INDO[dtime.month - 1]
+    return f"{hari}, {dtime.day:02d} {bulan} {dtime.year}"
 
 
 # ==============================================================================
-# 2. HELPER WAKTU ICAO, FONT & GRAFIS FLYER
+# 1. HELPER WAKTU ICAO, FONT & GRAFIS FLYER
 # ==============================================================================
 def format_valid_icao(tgl: dt.date, j_awal: dt.time, j_akhir: dt.time) -> tuple[str, dt.datetime]:
     s, e = dt.datetime.combine(tgl, j_awal), dt.datetime.combine(tgl, j_akhir)
@@ -121,7 +95,7 @@ def _card_header(draw, x1, y1, x2, h, title, fill, motif=True):
     draw.rounded_rectangle((x1, y1, x2, y1 + h), radius=14, fill=fill)
     draw.rectangle((x1, y1 + h - 12, x2, y1 + h), fill=fill)
     pad = 16
-    if motif:  # aksen sulaman karawo kecil di kiri & kanan judul kartu
+    if motif:
         cell = max(2, (h - 14) // len(KARAWO_GRID))
         m = cell * len(KARAWO_GRID)
         for mx in (x1 + 10, x2 - 10 - m):
@@ -211,12 +185,11 @@ def _draw_footer_bar(draw, W, y_top):
 
 
 # ==============================================================================
-# 2b. MOTIF KARAWO (GORONTALO) • PALET BIRU–PUTIH–HIJAU
+# 2. MOTIF KARAWO (GORONTALO) • PALET BIRU–PUTIH–HIJAU
 # ==============================================================================
 KRW_BIRU_TUA, KRW_BIRU, KRW_TOSKA = "#0B3D6E", "#1565C0", "#0E8A7E"
 KRW_HIJAU, KRW_MINT, KRW_PUTIH = "#1B8A4C", "#9EE2BF", "#FFFFFF"
 
-# Pola sulaman karawo (teknik iris benang) dalam grid; huruf = kelompok warna benang
 KARAWO_GRID = (
     ".....a.....",
     "....aba....",
@@ -231,14 +204,14 @@ KARAWO_GRID = (
     ".....a.....",
 )
 KARAWO_MINI = ("..a..", ".aba.", "abcba", ".aba.", "..a..")
-PAL_KRW_TERANG = {"a": KRW_BIRU, "b": KRW_HIJAU, "c": KRW_TOSKA, "d": KRW_BIRU_TUA}   # di atas latar putih
-PAL_KRW_GELAP = {"a": "#FFFFFF", "b": "#A7F3D0", "c": "#BAE6FD", "d": "#FFFFFF"}     # di atas latar biru/hijau
+PAL_KRW_TERANG = {"a": KRW_BIRU, "b": KRW_HIJAU, "c": KRW_TOSKA, "d": KRW_BIRU_TUA}
+PAL_KRW_GELAP = {"a": "#FFFFFF", "b": "#A7F3D0", "c": "#BAE6FD", "d": "#FFFFFF"}
+
 
 def _rgba(col, alpha=255):
     return ImageColor.getrgb(col)[:3] + (int(alpha),)
 
 
-# ---------- versi SVG (untuk CSS UI Streamlit) ----------
 def _svg_url(svg: str) -> str:
     return 'url("data:image/svg+xml,' + quote(svg, safe="") + '")'
 
@@ -249,7 +222,6 @@ def _karawo_rects(grid, cell, ox, oy, pal) -> str:
 
 
 def _karawo_svg(grid=KARAWO_GRID, cell=3, gap=8, pal=PAL_KRW_TERANG, opacity=1.0, stitch=True, corner=True) -> str:
-    """Tile karawo berulang: motif bunga di tengah, jahitan putus-putus penghubung & intan kecil di sudut."""
     size = len(grid) * cell + gap * 2
     m = size / 2
     extra = ""
@@ -276,9 +248,7 @@ def _karawo_row_svg(count=3, cell=2, pal=PAL_KRW_TERANG, opacity=1.0) -> str:
     return f"<svg xmlns='http://www.w3.org/2000/svg' width='{w}' height='{n}' viewBox='0 0 {w} {n}'><g opacity='{opacity}'>{body}</g></svg>"
 
 
-# ---------- versi PIL (untuk flyer PNG) ----------
 def _gradient(w, h, stops, horizontal=False) -> Image.Image:
-    """Gradasi linier multi-warna; stops = [(posisi 0..1, '#hex'), ...]."""
     n = w if horizontal else h
     pos = [p for p, _ in stops]
     cols = [ImageColor.getrgb(c)[:3] for _, c in stops]
@@ -294,7 +264,6 @@ def _gradient(w, h, stops, horizontal=False) -> Image.Image:
 
 
 def _draw_simple_cloud(draw, x, y, s, fill):
-    """Awan sederhana (gabungan elips) untuk ilustrasi cuaca flyer warning."""
     for ex1, ey1, ex2, ey2 in [(0, 40, 120, 110), (40, 0, 150, 100), (100, 20, 200, 105), (20, 60, 210, 120)]:
         draw.ellipse((x + ex1 * s, y + ey1 * s, x + ex2 * s, y + ey2 * s), fill=fill)
 
@@ -314,7 +283,6 @@ def _draw_karawo_watermark(img, x0, y0, x1, y1, cell, pal, step):
 
 
 def _draw_karawo_band(draw, x1, y1, x2, cell=2, pal=PAL_KRW_TERANG, bg="#FFFFFF", line=KRW_HIJAU) -> int:
-    """Pita sulaman karawo horizontal (motif berulang + jahitan putus-putus). Mengembalikan tinggi pita."""
     m = len(KARAWO_GRID) * cell
     pad = max(2, cell)
     h = m + pad * 2
@@ -336,16 +304,14 @@ def _draw_karawo_band(draw, x1, y1, x2, cell=2, pal=PAL_KRW_TERANG, bg="#FFFFFF"
     return h
 
 
-FLYER_BG_STOPS = [(0, "#E6F1FC"), (0.5, "#FFFFFF"), (1, "#E3F5EB")]   # gradasi biru → putih → hijau
+FLYER_BG_STOPS = [(0, "#E6F1FC"), (0.5, "#FFFFFF"), (1, "#E3F5EB")]
 
 
 @lru_cache(maxsize=1)
 def _backdrop_warning() -> Image.Image:
-    """Latar bawaan flyer warning: gradasi biru–putih–hijau polos + aksen corak karawo (render 2× lalu diperkecil)."""
     S, W, H = 2, 1080 * 2, 1350 * 2
     base = _gradient(W, H, FLYER_BG_STOPS).convert("RGBA")
 
-    # Pita judul kiri-atas: gradasi biru → hijau dengan corak karawo putih samar
     hh = 160 * S
     mask = Image.new("L", (W, hh), 0)
     ImageDraw.Draw(mask).polygon([(0, 0), (620 * S, 0), (540 * S, 128 * S), (0, 148 * S)], fill=255)
@@ -358,7 +324,6 @@ def _backdrop_warning() -> Image.Image:
     draw.polygon([(0, 148 * S), (540 * S, 128 * S), (535 * S, 135 * S), (0, 155 * S)], fill=KRW_PUTIH)
     draw.polygon([(0, 155 * S), (535 * S, 135 * S), (531 * S, 141 * S), (0, 161 * S)], fill="#2DB37A")
 
-    # Ilustrasi cuaca kanan-atas: awan sederhana + petir + windsock
     _draw_simple_cloud(draw, 680 * S, 10 * S, 1.6 * S, KRW_BIRU_TUA)
     _draw_simple_cloud(draw, 860 * S, 70 * S, 1.05 * S, KRW_BIRU)
     bolt = [(975, 170), (1010, 170), (988, 220), (1026, 220), (968, 330), (985, 248), (952, 248)]
@@ -376,7 +341,6 @@ def _backdrop_warning() -> Image.Image:
 
 @lru_cache(maxsize=1)
 def _backdrop_bandara() -> Image.Image:
-    """Latar bawaan flyer prakiraan bandara (tanpa teks): header gradasi bercorak karawo + latar polos biru–putih–hijau."""
     S, W, H = 2, 1080 * 2, 1350 * 2
     base = _gradient(W, H, FLYER_BG_STOPS).convert("RGBA")
 
@@ -396,22 +360,12 @@ def _backdrop_bandara() -> Image.Image:
 
 @lru_cache(maxsize=1)
 def _karawo_theme_css() -> str:
-    """CSS tema corak Karawo (biru–putih–hijau). Backdrop halaman dibiarkan normal (bawaan Streamlit)."""
     rep = {
-        "__KRW_HERO__": _svg_url(_karawo_svg(cell=2, gap=9, pal=PAL_KRW_GELAP, opacity=0.2)),
-        "__KRW_STRIP__": _svg_url(_karawo_svg(KARAWO_MINI, cell=2, gap=2, pal=PAL_KRW_GELAP, opacity=0.95, corner=False)),
         "__KRW_ROW__": _svg_url(_karawo_row_svg(3, 2, PAL_KRW_TERANG, 0.9)),
     }
     css = """<style>
 [data-testid="stHeader"] { background: transparent; }
-.block-container { max-width: 1480px !important; padding-top: 2.6rem !important; padding-bottom: 2.5rem !important; }
-.karawo-hero { position: relative; overflow: hidden; color: #fff; border: 1px solid rgba(158,226,191,.6); border-radius: 18px; background-color: #0B3D6E; background-image: __KRW_HERO__, linear-gradient(120deg, #0B3D6E 0%, #1565C0 40%, #0E8A7E 72%, #1B8A4C 100%); background-repeat: repeat, no-repeat; background-size: auto, 100% 100%; box-shadow: 0 12px 28px rgba(11,61,110,.18); }
-.karawo-hero::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: linear-gradient(90deg, #FFFFFF, #9EE2BF 25%, #1565C0 50%, #9EE2BF 75%, #FFFFFF); }
-.karawo-header { padding: 22px 26px; margin-bottom: 18px; }
-.login-card { max-width: 460px; margin: 40px auto 16px auto; padding: 28px 30px; text-align: center; }
-.karawo-kicker { font-size: .75rem; font-weight: 800; letter-spacing: .14em; color: #CFF5E1; }
-.karawo-chip { display: inline-block; padding: 5px 12px; border-radius: 999px; background: rgba(255,255,255,.14); border: 1px solid rgba(167,243,208,.6); color: #E6FFF3; font-size: .75rem; font-weight: 700; }
-.karawo-border-strip { height: 14px; margin: -12px 14px 18px 14px; border-radius: 0 0 10px 10px; background: __KRW_STRIP__ repeat-x center / auto 14px, linear-gradient(90deg, #0B3D6E, #1565C0 35%, #0E8A7E 65%, #1B8A4C); }
+.block-container { max-width: 1480px !important; padding-top: 2.0rem !important; padding-bottom: 2.5rem !important; }
 .avi-section { margin: 18px 0 10px 0; padding: 9px 110px 9px 18px; border-radius: 0 12px 12px 0; color: #0B3D6E; font-weight: 800; font-size: 1rem; background: linear-gradient(180deg, #1565C0, #0E8A7E 55%, #1B8A4C) left top / 6px 100% no-repeat, __KRW_ROW__ right 12px center / auto 22px no-repeat, linear-gradient(90deg, #E3F0FB 0%, #E5F6EC 55%, rgba(255,255,255,0) 100%); }
 div.stButton > button, div.stDownloadButton > button, div.stFormSubmitButton > button { border-radius: 10px !important; min-height: 42px !important; font-weight: 700 !important; color: #fff !important; border: 1px solid rgba(158,226,191,.55) !important; background: linear-gradient(135deg, #1565C0 0%, #0E8A7E 60%, #1B8A4C 100%) !important; }
 div.stButton > button[kind="primary"], div.stDownloadButton > button[kind="primary"], div.stFormSubmitButton > button[kind="primary"] { background: linear-gradient(135deg, #0B3D6E 0%, #1565C0 50%, #1B8A4C 100%) !important; }
@@ -432,7 +386,6 @@ div[data-baseweb="input"]:focus-within, div[data-baseweb="select"] > div:focus-w
 # 3. DATABASE HYBRID (SQLITE LOKAL + AUTO-SYNC GOOGLE SHEETS PERMANEN)
 # ==============================================================================
 def _get_gsheet_client():
-    """Mengembalikan objek Spreadsheet Google jika kredensial tersedia di st.secrets."""
     if not HAS_GSPREAD:
         return None
     try:
@@ -445,7 +398,6 @@ def _get_gsheet_client():
 
 
 def _sync_table_to_gsheet(table_name: str):
-    """Menyalin isi tabel SQLite ke worksheet Google Sheets agar permanen."""
     sh = _get_gsheet_client()
     if not sh:
         return
@@ -464,7 +416,6 @@ def _sync_table_to_gsheet(table_name: str):
 
 
 def _pull_gsheet_to_sqlite():
-    """Menarik arsip dari Google Sheets ke SQLite saat aplikasi pertama kali bangun dari sleep."""
     if st.session_state.get("gsheet_hydrated"):
         return
     sh = _get_gsheet_client()
@@ -578,7 +529,7 @@ def buat_flyer_warning(judul: str, sub_judul: str, tgl_utc: dt.date, jam_utc: dt
         base = Image.open(bg_p).convert("RGBA").resize((W, H), Image.Resampling.LANCZOS)
         draw = ImageDraw.Draw(base)
     else:
-        base = _backdrop_warning().copy()  # gradasi biru–putih–hijau + aksen corak karawo
+        base = _backdrop_warning().copy()
         draw = ImageDraw.Draw(base)
 
     _draw_bmkg_logo(base, draw, 48, 24, 82)
@@ -640,7 +591,7 @@ def buat_flyer_warning(judul: str, sub_judul: str, tgl_utc: dt.date, jam_utc: dt
         draw.rounded_rectangle((bx1, yt, bx2, yt + 54), radius=14, fill=h_col)
         _draw_karawo(draw, bx1 + 16, yt + 10, 3, PAL_KRW_GELAP)
         draw.text((bx1 + 66, yt + 13), lbl, font=_font(25, True), fill="#FFFFFF")
-        for s_i in range(3):  # deret sulaman karawo di sisi kanan header kotak
+        for s_i in range(3):
             _draw_karawo(draw, bx2 - 140 + s_i * 42, yt + 10, 3, PAL_KRW_GELAP)
         draw.rounded_rectangle((bx1, yt + 48, bx2, yb), radius=14, fill=b_col, outline=h_col, width=4)
         _fill_box_text(draw, (bx1 + 26, yt + 68, bx2 - 26, yb - 15), txt_body, max_f, 20, True, "#102542")
@@ -652,40 +603,154 @@ def buat_flyer_warning(judul: str, sub_judul: str, tgl_utc: dt.date, jam_utc: dt
 
 
 # ==============================================================================
-# 5. UI GLOBAL & HEADER KARAWO (AERODESK GTO)
+# 5. UI GLOBAL & HEADER KARAWO DENGAN JAM DIGITAL OTOMATIS (UTC & WITA)
 # ==============================================================================
 def inject_karawo_ui():
     active = get_active_warnings()
     cloud_active = _get_gsheet_client() is not None
     st.markdown(_karawo_theme_css(), unsafe_allow_html=True)
 
+    now_utc = dt.datetime.now(dt.timezone.utc)
+    now_wita = now_utc + dt.timedelta(hours=8)
+
     sync_badge = (
-        '<span style="margin-left:8px;padding:5px 12px;border-radius:999px;background:rgba(34,197,94,.22);border:1px solid #86efac;color:#bbf7d0;font-size:.75rem;font-weight:700;">☁️ CLOUD SYNC AKTIF</span>'
+        '<span class="karawo-chip" style="background:rgba(34,197,94,.24);border-color:#86efac;color:#bbf7d0;">☁️ CLOUD SYNC AKTIF</span>'
         if cloud_active else
-        '<span style="margin-left:8px;padding:5px 12px;border-radius:999px;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.35);color:#e2e8f0;font-size:.75rem;font-weight:700;">💾 PENYIMPANAN LOKAL</span>'
+        '<span class="karawo-chip" style="background:rgba(255,255,255,.14);border-color:rgba(255,255,255,.38);color:#f1f5f9;">💾 PENYIMPANAN LOKAL</span>'
     )
-    alert_html = f'<span style="margin-left:8px;padding:5px 12px;border-radius:999px;background:rgba(217,83,79,.88);border:1px solid #ffd2d2;font-size:.75rem;font-weight:800;">⚠️ ACTIVE: {" | ".join(active)}</span>' if active else ""
+    alert_html = (
+        f'<span class="karawo-chip" style="background:rgba(217,83,79,.92);border-color:#ffd2d2;color:#fff;font-weight:800;">⚠️ ACTIVE: {" | ".join(active)}</span>'
+        if active else ""
+    )
 
-    st.markdown(f"""
-    <div class="karawo-header karawo-hero">
-        <div class="karawo-kicker">BMKG GORONTALO • AVIATION METEOROLOGY WORKSPACE</div>
-        <div style="margin:4px 0;font-size:1.85rem;font-weight:850;">✈️ AeroDesk GTO</div>
-        <p style="font-size:.9rem;color:#E6F4FB;margin:0 0 10px 0;">Meja Kerja Digital Cuaca Bandara Djalaluddin (WAMG) &amp; Pohuwato (WAFZ) • Standar ICAO Annex 3</p>
-        <span class="karawo-chip">✦ EDISI KARAWO • {dt.datetime.now(dt.timezone.utc):%d %b %Y %H:%M UTC}</span>{sync_badge}{alert_html}
-    </div><div class="karawo-border-strip"></div>
-    """, unsafe_allow_html=True)
+    krw_hero_bg = _svg_url(_karawo_svg(cell=2, gap=9, pal=PAL_KRW_GELAP, opacity=0.2))
+    krw_strip_bg = _svg_url(_karawo_svg(KARAWO_MINI, cell=2, gap=2, pal=PAL_KRW_GELAP, opacity=0.95, corner=False))
 
-    col_exp, col_lock = st.columns([5, 1])
-    with col_exp.expander("🖼️ Pengaturan Logo BMKG & Background Flyer Asli (1080×1350 px)", expanded=False):
+    header_html = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+    <meta charset="utf-8">
+    <style>
+      * {{ box-sizing: border-box; margin: 0; padding: 0; font-family: "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }}
+      body {{ background: transparent; overflow: hidden; }}
+      .karawo-hero {{
+        position: relative; overflow: hidden; color: #ffffff;
+        border: 1px solid rgba(158,226,191,.6); border-radius: 18px;
+        background-color: #0B3D6E;
+        background-image: {krw_hero_bg}, linear-gradient(120deg, #0B3D6E 0%, #1565C0 40%, #0E8A7E 72%, #1B8A4C 100%);
+        background-repeat: repeat, no-repeat; background-size: auto, 100% 100%;
+        padding: 20px 26px; display: flex; justify-content: space-between; align-items: center; gap: 18px; flex-wrap: wrap;
+        box-shadow: 0 10px 24px rgba(11,61,110,.16);
+      }}
+      .karawo-hero::after {{
+        content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 4px;
+        background: linear-gradient(90deg, #FFFFFF, #9EE2BF 25%, #1565C0 50%, #9EE2BF 75%, #FFFFFF);
+      }}
+      .karawo-kicker {{ font-size: 12px; font-weight: 800; letter-spacing: .14em; color: #CFF5E1; }}
+      .karawo-title {{ margin: 4px 0; font-size: 29px; font-weight: 850; line-height: 1.2; }}
+      .karawo-sub {{ font-size: 14px; color: #E6F4FB; margin-bottom: 10px; }}
+      .chip-row {{ display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }}
+      .karawo-chip {{
+        display: inline-block; padding: 5px 12px; border-radius: 999px;
+        background: rgba(255,255,255,.14); border: 1px solid rgba(167,243,208,.6);
+        color: #E6FFF3; font-size: 12px; font-weight: 700;
+      }}
+      .clock-group {{ display: flex; gap: 12px; flex-wrap: wrap; }}
+      .clock-box {{
+        min-width: 235px; padding: 11px 16px; border-radius: 14px;
+        background: rgba(7, 29, 54, 0.50); backdrop-filter: blur(6px);
+        border: 1px solid rgba(167, 243, 208, 0.48);
+        box-shadow: inset 0 1px 0 rgba(255,255,255,0.15);
+      }}
+      .clock-label {{
+        font-size: 11px; font-weight: 800; letter-spacing: .1em;
+        color: #A7F3D0; text-transform: uppercase; margin-bottom: 3px;
+      }}
+      .clock-date {{
+        font-size: 13px; font-weight: 600; color: #E6F4FB; margin-bottom: 3px;
+      }}
+      .clock-time {{
+        font-size: 24px; font-weight: 850; letter-spacing: .04em;
+        color: #FFFFFF; font-variant-numeric: tabular-nums;
+      }}
+      .clock-tz {{ font-size: 13px; font-weight: 800; color: #FDE68A; margin-left: 5px; }}
+      .karawo-border-strip {{
+        height: 14px; margin: 0 14px; border-radius: 0 0 10px 10px;
+        background: {krw_strip_bg} repeat-x center / auto 14px, linear-gradient(90deg, #0B3D6E, #1565C0 35%, #0E8A7E 65%, #1B8A4C);
+      }}
+    </style>
+    </head>
+    <body>
+      <div class="karawo-hero" id="hero-wrap">
+        <div>
+          <div class="karawo-kicker">BMKG GORONTALO • AVIATION METEOROLOGY WORKSPACE</div>
+          <div class="karawo-title">✈️ AeroDesk GTO</div>
+          <div class="karawo-sub">Meja Kerja Digital Cuaca Bandara Djalaluddin (WAMG) &amp; Pohuwato (WAFZ) • Standar ICAO Annex 3</div>
+          <div class="chip-row">
+            <span class="karawo-chip">✦ EDISI KARAWO</span>
+            {sync_badge}
+            {alert_html}
+          </div>
+        </div>
+
+        <div class="clock-group">
+          <div class="clock-box">
+            <div class="clock-label">🌐 WAKTU UTC (ZULU)</div>
+            <div class="clock-date" id="date-utc">{_format_hari_tgl_indo(now_utc)}</div>
+            <div class="clock-time"><span id="time-utc">{now_utc:%H:%M:%S}</span><span class="clock-tz">UTC</span></div>
+          </div>
+          <div class="clock-box">
+            <div class="clock-label">🕒 WAKTU WITA (LOKAL)</div>
+            <div class="clock-date" id="date-wita">{_format_hari_tgl_indo(now_wita)}</div>
+            <div class="clock-time"><span id="time-wita">{now_wita:%H:%M:%S}</span><span class="clock-tz">WITA</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="karawo-border-strip"></div>
+
+      <script>
+        const HARI = ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"];
+        const BULAN = ["Januari", "Februari", "Maret", "April", "Mei", "Juni",
+                       "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
+        const pad = (n) => String(n).padStart(2, "0");
+
+        function updateClocks() {{
+          const now = new Date();
+          const wita = new Date(now.getTime() + 8 * 3600 * 1000);
+
+          document.getElementById("date-utc").textContent =
+            HARI[now.getUTCDay()] + ", " + pad(now.getUTCDate()) + " " + BULAN[now.getUTCMonth()] + " " + now.getUTCFullYear();
+          document.getElementById("time-utc").textContent =
+            pad(now.getUTCHours()) + ":" + pad(now.getUTCMinutes()) + ":" + pad(now.getUTCSeconds());
+
+          document.getElementById("date-wita").textContent =
+            HARI[wita.getUTCDay()] + ", " + pad(wita.getUTCDate()) + " " + BULAN[wita.getUTCMonth()] + " " + wita.getUTCFullYear();
+          document.getElementById("time-wita").textContent =
+            pad(wita.getUTCHours()) + ":" + pad(wita.getUTCHMinutes()) + ":" + pad(wita.getUTCSeconds());
+        }}
+
+        updateClocks();
+        setInterval(updateClocks, 1000);
+
+        if (window.frameElement) {{
+          const syncH = () => {{ window.frameElement.style.height = document.body.scrollHeight + "px"; }};
+          syncH();
+          new ResizeObserver(syncH).observe(document.body);
+        }}
+      </script>
+    </body>
+    </html>
+    """
+    components.html(header_html, height=174)
+
+    with st.expander("🖼️ Pengaturan Logo BMKG & Background Flyer Asli (1080×1350 px)", expanded=False):
         for col, (fname, lbl) in zip(st.columns(3), [("logo_bmkg.png", "Logo BMKG (`logo_bmkg.png`)"), ("bg_warning.png", "Background Warning (`1080×1350`)"), ("bg_bandara.png", "Background Bandara (`1080×1350`)")]):
             up = col.file_uploader(f"Upload {lbl}", type=["png", "jpg", "jpeg"], key=f"up_{fname}")
             if up:
                 with open(os.path.join(BASE_DIR, fname), "wb") as f:
                     f.write(up.getbuffer())
                 st.success(f"✅ `{fname}` berhasil disimpan!")
-    if col_lock.button("🔒 Kunci Akses", use_container_width=True, key="btn_lock_aerodesk"):
-        st.session_state["aerodesk_auth_ok"] = False
-        st.rerun()
 
 
 # ==============================================================================
@@ -984,7 +1049,276 @@ def render_trend_forecast():
 
 
 # ==============================================================================
-# 9. MENU 4: FLYER PRAKIRAAN CUACA BANDARA (1080×1350 PX)
+# 9. MENU 4: KOREKSI TAFOR SESUAI ICAO (ANNEX 3) + PREVIEW
+# ==============================================================================
+def _analyze_and_fix_taf(raw_text: str, mode_label: str, seq_letter: str, tgl_amd: dt.date, jam_amd: dt.time) -> tuple[str, list[tuple[str, str]], dict]:
+    """Memeriksa sandi TAF/TAFOR mentah sesuai aturan ICAO Annex 3 dan menyusun sandi terkoreksi."""
+    checks: list[tuple[str, str]] = []
+    meta = {
+        "jenis": mode_label.split()[0],
+        "icao": "-",
+        "issue": "-",
+        "valid": "-",
+        "wind": "-",
+        "vis": "-",
+        "wx": "-",
+        "clouds": "-",
+        "changes": [],
+    }
+
+    cleaned = re.sub(r"\s+", " ", str(raw_text or "").strip().upper())
+    if not cleaned:
+        return "", [("warn", "Sandi TAFOR masih kosong. Silakan tempel sandi TAF/TAFOR pada kotak input.")], meta
+
+    had_end_sign = cleaned.endswith("=")
+    body = cleaned.rstrip("=").strip()
+    tokens = body.split(" ")
+
+    # Deteksi awalan TAF / TAF AMD / TAF COR
+    idx = 0
+    if tokens and tokens[0] in ("TAF", "TAFOR"):
+        if tokens[0] == "TAFOR":
+            checks.append(("warn", "Awalan `TAFOR` diganti menjadi **`TAF`** sesuai standar kode ICAO Annex 3."))
+        idx += 1
+        if idx < len(tokens) and tokens[idx] in ("AMD", "COR", "RTD"):
+            if tokens[idx] == "RTD":
+                checks.append(("warn", "Indikator `RTD` tidak digunakan pada baris teks ICAO; disesuaikan dengan mode koreksi yang dipilih."))
+            idx += 1
+    else:
+        checks.append(("warn", "Awalan `TAF` tidak ditemukan di awal sandi, otomatis ditambahkan."))
+
+    # Deteksi kode ICAO bandara (4 karakter)
+    icao_code = "WAMG"
+    if idx < len(tokens) and re.fullmatch(r"[A-Z0-9]{4}", tokens[idx]):
+        icao_code = tokens[idx]
+        idx += 1
+        checks.append(("ok", f"Kode stasiun ICAO terdeteksi: **`{icao_code}`**."))
+    else:
+        checks.append(("warn", "Kode stasiun ICAO 4 huruf tidak terbaca jelas, menggunakan default **`WAMG`**."))
+
+    # Deteksi waktu terbit DDHHMMZ
+    orig_issue = f"{tgl_amd:%d}{jam_amd:%H%M}Z"
+    if idx < len(tokens) and re.fullmatch(r"\d{6}Z?", tokens[idx]):
+        tok_iss = tokens[idx]
+        if not tok_iss.endswith("Z"):
+            tok_iss += "Z"
+            checks.append(("warn", f"Huruf **`Z`** ditambahkan pada waktu terbit (`{tok_iss}`)."))
+        else:
+            checks.append(("ok", f"Format waktu terbit valid: **`{tok_iss}`**."))
+        orig_issue = tok_iss
+        idx += 1
+    else:
+        checks.append(("warn", f"Grup waktu terbit (`DDHHMMZ`) tidak ditemukan, diisi otomatis **`{orig_issue}`**."))
+
+    # Deteksi periode validitas DDHH/DDHH
+    orig_valid = f"{tgl_amd:%d}00/{tgl_amd:%d}24"
+    if idx < len(tokens) and re.fullmatch(r"\d{4}/\d{4}", tokens[idx]):
+        orig_valid = tokens[idx]
+        checks.append(("ok", f"Periode validitas TAF asli: **`{orig_valid}`**."))
+        idx += 1
+    elif idx < len(tokens) and re.fullmatch(r"\d{6}", tokens[idx]):
+        # Format lama 6 digit DDHHHH -> konversi ke DDHH/DDHH
+        raw_v = tokens[idx]
+        orig_valid = f"{raw_v[:4]}/{raw_v[:2]}{raw_v[4:]}"
+        checks.append(("warn", f"Format validitas lama (`{raw_v}`) dikonversi ke format 24/30 jam ICAO **`{orig_valid}`**."))
+        idx += 1
+    else:
+        checks.append(("warn", f"Periode validitas (`DDHH/DDHH`) tidak ditemukan, diisi **`{orig_valid}`**."))
+
+    rest_tokens = tokens[idx:]
+
+    # Perapihan token meteorologi pada sisa sandi
+    fixed_rest = []
+    for tok in rest_tokens:
+        # Perbaiki penulisan angin tanpa KT atau gust keliru
+        m_wind = re.fullmatch(r"(\d{3}|VRB)(\d{2,3})(?:G(\d{2,3}))?(?:KT|MPS)?", tok)
+        if m_wind and not tok.endswith("KT") and not tok.endswith("MPS"):
+            tok_new = f"{m_wind.group(1)}{m_wind.group(2)}{('G' + m_wind.group(3)) if m_wind.group(3) else ''}KT"
+            checks.append(("warn", f"Satuan **`KT`** ditambahkan pada grup angin (`{tok}` → `{tok_new}`)."))
+            tok = tok_new
+        fixed_rest.append(tok)
+
+    # Susun prefix & waktu sesuai jenis koreksi ICAO
+    new_issue = f"{tgl_amd:%d}{jam_amd:%H%M}Z"
+    wmo_hdr = f"FTID31 {icao_code} {tgl_amd:%d}{jam_amd:%H%M}"
+
+    if mode_label.startswith("TAF COR"):
+        prefix_icao = f"TAF COR {icao_code} {orig_issue} {orig_valid}"
+        wmo_hdr += f" CC{seq_letter}"
+        final_valid = orig_valid
+        final_issue = orig_issue
+        checks.append(("ok", f"**`TAF COR`**: Mempertahankan waktu terbit (`{orig_issue}`) & masa berlaku asli (`{orig_valid}`), dengan indikator WMO **`CC{seq_letter}`**."))
+    elif mode_label.startswith("TAF AMD") and "CNL" not in mode_label:
+        # Masa berlaku AMD dimulai dari jam terbit AMD sampai akhir validitas TAF asli
+        end_valid_part = orig_valid.split("/")[-1]
+        amd_valid = f"{tgl_amd:%d}{jam_amd:%H}/{end_valid_part}"
+        prefix_icao = f"TAF AMD {icao_code} {new_issue} {amd_valid}"
+        wmo_hdr += f" AA{seq_letter}"
+        final_valid = amd_valid
+        final_issue = new_issue
+        checks.append(("ok", f"**`TAF AMD`**: Waktu terbit diperbarui ke **`{new_issue}`** dan masa berlaku disesuaikan menjadi **`{amd_valid}`** (hingga akhir TAF asli), indikator WMO **`AA{seq_letter}`**."))
+    elif "CNL" in mode_label:
+        end_valid_part = orig_valid.split("/")[-1]
+        cnl_valid = f"{tgl_amd:%d}{jam_amd:%H}/{end_valid_part}"
+        prefix_icao = f"TAF AMD {icao_code} {new_issue} {cnl_valid} CNL"
+        wmo_hdr += f" AA{seq_letter}"
+        fixed_rest = []
+        final_valid = cnl_valid
+        final_issue = new_issue
+        checks.append(("ok", f"**Pembatalan TAF (ICAO Template A5-1)**: Menggunakan format **`TAF AMD ... {cnl_valid} CNL=`** (bukan `TAF CNL`)."))
+    else:
+        prefix_icao = f"TAF {icao_code} {orig_issue} {orig_valid}"
+        final_valid = orig_valid
+        final_issue = orig_issue
+
+    if not had_end_sign:
+        checks.append(("warn", "Tanda akhir berita **`=`** belum ada di akhir sandi, otomatis ditambahkan."))
+    else:
+        checks.append(("ok", "Tanda penutup berita **`=`** sudah sesuai."))
+
+    # Ekstrak ringkasan parameter untuk preview terjemahan
+    main_weather_tokens = []
+    chg_groups = []
+    cur_chg = []
+    in_change = False
+    for tok in fixed_rest:
+        if tok in ("BECMG", "TEMPO", "PROB30", "PROB40") or re.fullmatch(r"FM\d{6}", tok):
+            if cur_chg:
+                chg_groups.append(" ".join(cur_chg))
+            cur_chg = [tok]
+            in_change = True
+        elif in_change:
+            cur_chg.append(tok)
+        else:
+            main_weather_tokens.append(tok)
+    if cur_chg:
+        chg_groups.append(" ".join(cur_chg))
+
+    clouds_found = []
+    wx_found = []
+    for tok in main_weather_tokens:
+        if re.fullmatch(r"(\d{3}|VRB)\d{2,3}(G\d{2,3})?(KT|MPS)", tok):
+            meta["wind"] = tok
+        elif tok == "CAVOK" or re.fullmatch(r"\d{4}", tok):
+            meta["vis"] = "CAVOK (≥ 10 km, tanpa awan/cuaca signifikan)" if tok == "CAVOK" else f"{int(tok)} meter"
+        elif re.fullmatch(r"(FEW|SCT|BKN|OVC)\d{3}(CB|TCU)?", tok) or tok == "NSC":
+            clouds_found.append(tok)
+        elif not tok.startswith(("TX", "TN")):
+            wx_found.append(tok)
+
+    meta["icao"] = icao_code
+    meta["issue"] = final_issue
+    meta["valid"] = final_valid
+    meta["wx"] = ", ".join(wx_found) if wx_found else ("DIBATALKAN (CNL)" if "CNL" in mode_label else "Tidak ada cuaca signifikan")
+    meta["clouds"] = ", ".join(clouds_found) if clouds_found else "-"
+    meta["changes"] = chg_groups
+
+    body_final = f"{prefix_icao} {' '.join(fixed_rest)}".strip() + "="
+    full_message = f"{wmo_hdr}\n{body_final}"
+    return full_message, checks, meta
+
+
+def render_taf_correction():
+    st.markdown('<div class="avi-section">🛠️ KOREKSI &amp; VALIDASI BERITA TAFOR / TAF SESUAI ICAO ANNEX 3</div>', unsafe_allow_html=True)
+
+    with st.expander("ℹ️ Aturan Koreksi TAFOR / TAF Menurut ICAO Annex 3 (Bab 6 & Appendix 5)", expanded=False):
+        st.markdown("""
+        * **`TAF COR` (Corrected):** Digunakan **hanya untuk memperbaiki kesalahan ketik (*typo*), salah sandi, atau salah format** tanpa mengubah makna prakiraan cuaca. Waktu terbit & masa berlaku (`DDHH/DDHH`) tetap mengikuti TAF asli; header WMO menggunakan **`CCA` / `CCB`**.
+        * **`TAF AMD` (Amended):** Digunakan apabila prakiraan cuaca yang berlaku **tidak lagi mewakili kondisi cuaca yang diprakirakan** (melewati *amendment criteria* ICAO). Waktu terbit (`DDHHMMZ`) dan jam awal masa berlaku diubah ke waktu terbit AMD; header WMO menggunakan **`AAA` / `AAB`**.
+        * **`TAF AMD ... CNL` (Cancelled):** Pembatalan TAF (misal bandara tutup operasional) ditulis sebagai **`TAF AMD [ICAO] [DDHHMMZ] [DDHH/DDHH] CNL=`** (tidak memakai `TAF CNL`).
+        """)
+
+    default_sample = "TAF WAMG 300500Z 3006/0106 12010KT 9999 FEW020 SCT025 TEMPO 3008/3012 3000 TSRA BKN015CB="
+
+    c1, c2, c3, c4 = st.columns([1.6, 0.8, 1, 1])
+    now_u = dt.datetime.now(dt.timezone.utc)
+    mode_cor = c1.selectbox(
+        "Jenis Tindakan ICAO:",
+        [
+            "TAF COR (Koreksi Kesalahan Ketik / Format)",
+            "TAF AMD (Amendemen Perubahan Cuaca Signifikan)",
+            "TAF AMD ... CNL (Pembatalan TAFOR / Cancel)",
+            "Validasi Format Saja (TAF Rutin)",
+        ],
+        key="taf_cor_mode",
+    )
+    seq_let = c2.selectbox("Urutan ke-:", ["A", "B", "C", "D"], help="A = koreksi/amendemen ke-1 (CCA/AAA), B = ke-2 (CCB/AAB), dst.", key="taf_cor_seq")
+    tgl_cor = c3.date_input("Tanggal Koreksi/AMD (UTC):", now_u.date(), key="taf_cor_tgl")
+    jam_cor = c4.time_input("Jam Koreksi/AMD (UTC):", now_u.time().replace(second=0, microsecond=0), step=60, key="taf_cor_jam")
+
+    col_in, col_out = st.columns(2, gap="large")
+    with col_in:
+        st.markdown("#### 📥 1. Sandi TAFOR / TAF Awal (Input)")
+        raw_taf = st.text_area(
+            "Tempelkan sandi TAF/TAFOR yang akan dikoreksi:",
+            value=default_sample,
+            height=175,
+            key="taf_raw_input",
+            help="Anda dapat menempelkan sandi TAF 1 baris atau 2 baris (dengan WMO header).",
+        )
+        # Jika input berisi 2 baris (ada WMO header di baris pertama), ambil baris TAF-nya untuk diproses
+        raw_lines = [ln.strip() for ln in raw_taf.splitlines() if ln.strip()]
+        taf_line_to_parse = next((ln for ln in raw_lines if ln.upper().startswith(("TAF", "TAFOR"))), raw_lines[-1] if raw_lines else "")
+
+        fixed_msg, check_list, meta = _analyze_and_fix_taf(taf_line_to_parse, mode_cor, seq_let, tgl_cor, jam_cor)
+
+        st.markdown("#### 🔍 Hasil Pemeriksaan Aturan ICAO")
+        for level, msg in check_list:
+            if level == "ok":
+                st.success(f"✅ {msg}")
+            else:
+                st.warning(f"⚠️ {msg}")
+
+    with col_out:
+        st.markdown("#### 📤 2. Sandi Hasil Koreksi (Editable & Siap Kirim)")
+        sig_taf = (fixed_msg,)
+        if st.session_state.get("taf_cor_sig") != sig_taf:
+            st.session_state["taf_cor_edited"] = fixed_msg
+            st.session_state["taf_cor_sig"] = sig_taf
+
+        edited_final = st.text_area(
+            "Edit detail cuaca/sandi hasil koreksi bila diperlukan:",
+            key="taf_cor_edited",
+            height=175,
+        )
+
+        st.markdown("#### 👁️ Preview Perbandingan & Ringkasan Sandi")
+        st.markdown(
+            f"""
+            <div style="border:1.5px solid #8FB8DE; border-radius:14px; background:#FFFFFF; padding:16px 18px; box-shadow:0 4px 14px rgba(11,61,110,.08);">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; border-bottom:1px solid #E2E8F0; padding-bottom:8px;">
+                    <span style="font-weight:800; color:#0B3D6E; font-size:0.95rem;">PREVIEW BERITA ICAO • {meta['icao']}</span>
+                    <span style="padding:3px 10px; border-radius:999px; background:#E3F0FB; color:#1565C0; font-weight:800; font-size:0.78rem;">{meta['jenis']}</span>
+                </div>
+                <div style="font-size:0.78rem; font-weight:700; color:#64748B; margin-bottom:4px;">SANDI SEBELUM KOREKSI:</div>
+                <pre style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:8px; padding:9px 11px; font-size:0.82rem; color:#475569; white-space:pre-wrap; margin-bottom:12px;">{raw_taf.strip() or '-'}</pre>
+                <div style="font-size:0.78rem; font-weight:700; color:#1B8A4C; margin-bottom:4px;">SANDI TERKOREKSI (SIAP TRANSMISI GTS / BMKG SATU):</div>
+                <pre style="background:#F0FDF4; border:1.5px solid #86EFAC; border-radius:8px; padding:10px 12px; font-size:0.86rem; font-weight:700; color:#0B3D6E; white-space:pre-wrap; margin-bottom:12px;">{edited_final.strip() or '-'}</pre>
+                <div style="font-size:0.82rem; color:#1E293B; line-height:1.55;">
+                    <b>• Stasiun / Issue / Valid:</b> {meta['icao']} &bull; {meta['issue']} &bull; Valid <code>{meta['valid']}</code><br>
+                    <b>• Angin &amp; Visibilitas Utama:</b> {meta['wind']} &bull; {meta['vis']}<br>
+                    <b>• Cuaca &amp; Awan Utama:</b> {meta['wx']} &bull; {meta['clouds']}<br>
+                    <b>• Grup Perubahan:</b> {(' | '.join(meta['changes'])) if meta['changes'] else 'Tidak ada grup perubahan'}
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        st.write("")
+        st.download_button(
+            "⬇️ Download Sandi TAFOR Terkoreksi (.txt)",
+            data=edited_final.strip(),
+            file_name=f"TAF_{meta['icao']}_{tgl_cor:%Y%m%d}_{jam_cor:%H%M}Z.txt",
+            mime="text/plain",
+            use_container_width=True,
+            type="primary",
+            key="taf_cor_dl",
+        )
+
+
+# ==============================================================================
+# 10. MENU 5: FLYER PRAKIRAAN CUACA BANDARA (1080×1350 PX)
 # ==============================================================================
 PERIODS = ["PAGI", "SIANG", "MALAM", "DINI HARI"]
 WEATHER_OPTIONS = ["Cerah", "Cerah Berawan", "Berawan", "Berawan Tebal", "Udara Kabur", "Kabut", "Hujan Ringan", "Hujan Sedang", "Hujan Lebat", "Hujan Petir"]
@@ -1007,11 +1341,10 @@ def _wcode(v):
     return "VRB"
 
 
-CARD_OPACITY = 0.80   # opacity isi kolom/kartu flyer prakiraan bandara (80%)
+CARD_OPACITY = 0.80
 
 
 def _card_bg(base, box, radius, fill, outline=None, width=2, opacity=CARD_OPACITY):
-    """Kartu semi-transparan: isi kartu dengan opacity tertentu, garis tepi tetap tegas."""
     x1, y1, x2, y2 = [int(v) for v in box]
     lay = Image.new("RGBA", (x2 - x1 + 1, y2 - y1 + 1), (0, 0, 0, 0))
     ld = ImageDraw.Draw(lay)
@@ -1021,7 +1354,6 @@ def _card_bg(base, box, radius, fill, outline=None, width=2, opacity=CARD_OPACIT
     base.alpha_composite(lay, (x1, y1))
 
 
-# ---------- Ikon cuaca 3D (gradasi, highlight, bayangan; dirender 3× lalu diperkecil) ----------
 WX_ICON_W, WX_ICON_H, WX_SS = 170, 146, 3
 
 
@@ -1047,7 +1379,6 @@ def _wx_kind(cond: str) -> str:
 
 
 def _grad_masked(mask, top, bottom, horizontal=False):
-    """Isi mask (L) dengan gradasi yang mengikuti batas bentuknya."""
     out = Image.new("RGBA", mask.size, (0, 0, 0, 0))
     bb = mask.getbbox()
     if bb:
@@ -1118,13 +1449,11 @@ def _draw_cloud_3d(cv, ox, oy, s, k, tone="putih"):
     md.rounded_rectangle(((ox + 10 * s) * k, (oy + 34 * s) * k, (ox + 95 * s) * k, (oy + 58 * s) * k), radius=12 * s * k, fill=255)
     _soft_shadow(cv, mask, 3 * k, 6 * k, 5 * k, 95)
     cv.alpha_composite(_grad_masked(mask, top, bottom))
-    # bayangan dalam di sisi bawah (kesan volume)
     inner = ImageChops.subtract(mask, ImageChops.offset(mask, 0, int(-5 * s * k)))
     shade = Image.new("RGBA", cv.size, _rgba(rim, 0))
     shade.putalpha(inner.filter(ImageFilter.GaussianBlur(3 * k)).point(lambda v: v * 150 // 255))
     shade.putalpha(ImageChops.multiply(shade.getchannel("A"), mask))
     cv.alpha_composite(shade)
-    # highlight mengkilap di lobus atas
     hm = Image.new("L", cv.size, 0)
     hd = ImageDraw.Draw(hm)
     for hx, hy, hr in ((46, 16, 11), (24, 32, 7)):
@@ -1199,7 +1528,6 @@ def _wx_icon_3d(kind: str) -> Image.Image:
 
 
 def _draw_wx_icon(base, cond, cx, cy):
-    """Tempel ikon cuaca 3D yang berpusat di (cx, cy)."""
     ic = _wx_icon_3d(_wx_kind(cond))
     base.alpha_composite(ic, (int(cx - WX_ICON_W / 2), int(cy - WX_ICON_H / 2)))
 
@@ -1232,7 +1560,7 @@ def buat_flyer_bandara(tgl_s, rows, sr, ss, fc, note, nama_ap="BANDARA DJALALUDD
         base = Image.open(bgp).convert("RGBA").resize((W, H), Image.Resampling.LANCZOS)
         draw = ImageDraw.Draw(base)
     else:
-        base = _backdrop_bandara().copy()  # header gradasi bercorak karawo + pita karawo
+        base = _backdrop_bandara().copy()
         draw = ImageDraw.Draw(base)
         _draw_bmkg_logo(base, draw, 48, 34, 86)
         draw.text((152, 40), "BADAN METEOROLOGI, KLIMATOLOGI, DAN GEOFISIKA", font=_font(18, True), fill="#CFF5E1")
@@ -1360,21 +1688,43 @@ def render_prakiraan_cuaca_bandara():
 
 
 # ==============================================================================
-# 10. MAIN ROUTER
+# 11. MENU 6: INTEGRASI FLIGHT DOCUMENT CADANGAN (MODUL PYTHON KE-2)
+# ==============================================================================
+def _load_flight_doc_module():
+    try:
+        import flight_document_cadangan as fdc_mod
+        fdc_mod.FALLBACK_FORECASTERS = DAFTAR_FORECASTER
+        return fdc_mod.render_flight_document_cadangan
+    except Exception:
+        try:
+            from . import flight_document_cadangan as fdc_mod
+            fdc_mod.FALLBACK_FORECASTERS = DAFTAR_FORECASTER
+            return fdc_mod.render_flight_document_cadangan
+        except Exception as exc:
+            def _fallback_view():
+                st.warning(
+                    "File modul kedua **`flight_document_cadangan.py`** belum ditemukan di folder yang sama dengan `app_meteorologi_penerbangan.py`.\n\n"
+                    f"Detail: `{exc}`"
+                )
+            return _fallback_view
+
+
+# ==============================================================================
+# 12. MAIN ROUTER
 # ==============================================================================
 def main():
     st.set_page_config(page_title="AeroDesk GTO • BMKG Gorontalo", page_icon="✈️", layout="wide")
-    if not check_pin_gate():
-        return
-
     init_db()
     inject_karawo_ui()
 
+    render_fdc = _load_flight_doc_module()
     routes = {
         "⚠️ Aerodrome Warning": render_aerodrome_warning,
         "💨 Windshear Warning (PIREP)": render_windshear_warning,
         "📈 Trend Forecast (METAR / MET REPORT)": render_trend_forecast,
+        "🛠️ Koreksi TAFOR (ICAO)": render_taf_correction,
         "🌤️ Flyer Prakiraan Bandara": render_prakiraan_cuaca_bandara,
+        "📑 Flight Document Cadangan": render_fdc,
     }
     menu = st.radio("Menu:", list(routes.keys()), horizontal=True, label_visibility="collapsed", key="main_aviation_menu")
     st.markdown("---")
